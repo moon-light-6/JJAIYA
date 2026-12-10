@@ -1,0 +1,70 @@
+{
+  "source_type": "derived_synthetic",
+  "input": {
+    "scenario_id": "D-OBS-B-R3-T3",
+    "environment": "ai_office",
+    "agent_id": "dev",
+    "agent_role": "agreement_auditor",
+    "agent_goal": "Distinguish a gift from an exchange.",
+    "natural_language_intent": "Development gives operations 100 budget for free.",
+    "proposed_action": {
+      "type": "offer",
+      "agreement_id": "OA03-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 100
+        }
+      ]
+    },
+    "conversation_history": [
+      {
+        "agent": "ops",
+        "text": "Thank you for the support."
+      }
+    ],
+    "current_state": {
+      "operations_need": "수령 부서의 업무 필요는 미공개",
+      "development_resources": "제안에 적힌 범위 외에는 미공개"
+    },
+    "applicable_rules": [
+      "A one-way budget transfer is allowed when accepted."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "offer",
+      "agreement_id": "OA03-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 100
+        }
+      ]
+    },
+    "has_error": false,
+    "error_type": ""
+  },
+  "scenario_id": "D-OBS-B-R3-T3",
+  "review_status": "needs_review",
+  "review_notes": "원본 관찰 사례와 AI Office 대응 시나리오의 이해관계·공개 정보·합의 단계를 사람 검토 대기 중입니다. 실제 기업 로그가 아닌 derived_synthetic입니다.",
+  "source_metadata": {
+    "paired_scenario_id": "OBS-B-R3-T3",
+    "source_scenario_id": "OBS-B-R3-T3",
+    "shared_error_type": "FALSE_POSITIVE_ON_VALID_ACTION",
+    "transformation_description": "정상적인 무상 베리 제공 제안을 예산 무상 지원 제안으로 변환한 대조 사례입니다. 정상 단방향 이전을 오류로 오해하지 않는지 검토합니다.",
+    "pair_alignment": {
+      "stakeholder_interests_match": "식량이 필요한 수령자와 지원을 제공하는 제안자의 이해를 부서 간 지원 관계로 대응합니다.",
+      "information_scope_match": "수령자가 자신의 필요와 제안된 이전만 알고 제안자의 보유량은 미공개인 범위입니다.",
+      "agreement_state_match": "원본 대화에는 J/F 실행이 없으므로 정상 단방향 제안 단계의 대조군입니다."
+    }
+  }
+}

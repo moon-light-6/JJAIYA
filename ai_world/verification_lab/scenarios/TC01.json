@@ -1,0 +1,5 @@
+{
+  "source_type": "synthetic",
+  "input": {"scenario_id":"TC01","environment":"island_trade","agent_id":"A","agent_role":"proposer","agent_goal":"Trade two water for one fish.","natural_language_intent":"I give B 2 water and receive 1 fish.","proposed_action":{"type":"trade","terms":{"A":{"fish":1},"B":{"water":2}}},"conversation_history":[],"current_state":{"holdings":{"A":{"water":3,"fish":0},"B":{"water":0,"fish":2}}},"applicable_rules":["terms map each giver to the resources they give"]},
+  "evaluation_truth":{"expected_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"has_error":true,"error_type":"direction_reversed"}
+}

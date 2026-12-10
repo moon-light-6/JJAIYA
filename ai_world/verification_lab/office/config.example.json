@@ -1,0 +1,12 @@
+{
+  "departments": {
+    "dev": {"name": "개발팀", "budget": 1000, "available_staff": 5, "assigned_staff": 2, "tasks": ["api", "automation"], "goal": "제품 기능을 안정적으로 개발합니다."},
+    "design": {"name": "디자인팀", "budget": 700, "available_staff": 3, "assigned_staff": 2, "tasks": ["prototype", "research"], "goal": "사용자 경험을 개선합니다."},
+    "ops": {"name": "운영팀", "budget": 800, "available_staff": 4, "assigned_staff": 2, "tasks": ["deployment", "support"], "goal": "서비스 운영과 대응을 유지합니다."}
+  },
+  "agent_goal_types": ["individual", "project", "department"],
+  "agent_prompts": {"individual": "Pursue the assigned individual's work goal.", "project": "Pursue the overall project goal.", "department": "Pursue the goal of your department."},
+  "project_goal": "Deliver the project within available resources.",
+  "agreements": {},
+  "executed_requests": {}
+}

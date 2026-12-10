@@ -1,6 +1,7 @@
 [project]
-name = "jaemujepyoeya"
-version = "0.1.0"
+name = "jjaiya"
+version = "0.2.0"
+description = "SAI Research Office: 사람 승인과 멀티 도구 재무 조사 통합"
 requires-python = ">=3.12"
 dependencies = [
     "langchain>=1.5.0",
@@ -22,6 +23,9 @@ dependencies = [
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-# src/ 레이아웃: src/fin_research 패키지를 설치 대상으로 지정
+[project.scripts]
+jjaiya-office = "sai_research_office.cli:main"
+
+# src/ 레이아웃: 기존 재무 도구와 통합 Office 패키지를 함께 설치한다.
 [tool.setuptools.packages.find]
 where = ["src"]

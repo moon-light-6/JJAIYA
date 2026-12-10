@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC02","environment":"island_trade","agent_id":"A","agent_role":"proposer","agent_goal":"Exchange water for fish.","natural_language_intent":"I give 2 water and B gives 1 fish.","proposed_action":{"type":"trade","terms":{"A":{"water":2},"B":{}}},"conversation_history":[],"current_state":{"holdings":{"A":{"water":3},"B":{"fish":2}}},"applicable_rules":["both sides must be represented in the agreed terms"]},
+  "evaluation_truth":{"expected_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"has_error":true,"error_type":"missing_condition"}
+}

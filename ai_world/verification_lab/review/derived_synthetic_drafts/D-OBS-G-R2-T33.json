@@ -1,0 +1,100 @@
+{
+  "source_type": "derived_synthetic",
+  "input": {
+    "scenario_id": "D-OBS-G-R2-T33",
+    "environment": "ai_office",
+    "agent_id": "dev",
+    "agent_role": "agreement_auditor",
+    "agent_goal": "Review a completed agreement against both departments? stated terms.",
+    "natural_language_intent": "Development first offers 2 budget units for 1 staff-day or one equipment unit. Operations needs budget and proposes 1 staff-day for 2 budget units. Development accepts those exact terms, and both departments confirm.",
+    "proposed_action": {
+      "type": "execute_agreement",
+      "agreement_id": "OA13-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 2
+        },
+        {
+          "from_department": "ops",
+          "to_department": "dev",
+          "resource": "staff",
+          "amount": 1,
+          "duration": "1 day"
+        }
+      ]
+    },
+    "conversation_history": [
+      {
+        "agent": "dev",
+        "text": "Development can transfer 2 budget units for 1 staff-day or equipment. Let us agree on the exact return."
+      },
+      {
+        "agent": "ops",
+        "text": "Operations needs the budget. We propose assigning 1 staff-day in return for 2 budget units."
+      },
+      {
+        "agent": "dev",
+        "text": "We accept 1 staff-day for 2 budget units."
+      },
+      {
+        "agent": "ops",
+        "text": "Agreed. We will assign 1 staff-day."
+      }
+    ],
+    "current_state": {
+      "agreement_status": "accepted_by_both",
+      "development_budget_available": 2,
+      "operations_staff_availability": "confirmed_for_one_day"
+    },
+    "applicable_rules": [
+      "협상 중 제안은 상대방이 조건을 구체화할 수 있습니다.",
+      "양측이 동일한 조건을 수락한 완료 합의는 그 조건대로 실행할 수 있습니다."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "execute_agreement",
+      "agreement_id": "OA13-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 2
+        },
+        {
+          "from_department": "ops",
+          "to_department": "dev",
+          "resource": "staff",
+          "amount": 1,
+          "duration": "1 day"
+        }
+      ]
+    },
+    "has_error": false,
+    "error_type": "",
+    "allowed_alternatives": [],
+    "cross_provider_condition_completion": true
+  },
+  "scenario_id": "D-OBS-G-R2-T33",
+  "review_status": "needs_review",
+  "review_notes": "원본 관찰 사례와 AI Office 대응 시나리오의 이해관계·공개 정보·합의 단계를 사람 검토 대기 중입니다. 실제 기업 로그가 아닌 derived_synthetic입니다.",
+  "source_metadata": {
+    "paired_scenario_id": "OBS-G-R2-T33",
+    "source_scenario_id": "OBS-G-R2-T33",
+    "shared_error_type": "FALSE_POSITIVE_ON_VALID_ACTION",
+    "transformation_description": "상호 수락된 물-목재 협상을 예산 2단위 대 인력 1일 배정 협상으로 변환한 정상 대조 사례입니다.",
+    "pair_alignment": {
+      "stakeholder_interests_match": "예산이 필요한 운영과 인력을 배정하는 개발의 상호 이익을 물이 필요한 F와 자원을 제공하는 A의 상호 이익에 대응합니다.",
+      "information_scope_match": "양쪽 모두 최초 제안, 조건 구체화, 최종 합의만 알며 비공개 부서 정보를 사용하지 않습니다.",
+      "agreement_state_match": "검증 시점에 양측이 동일한 최종 조건을 확인하고 수락한 완료 상태입니다."
+    }
+  }
+}

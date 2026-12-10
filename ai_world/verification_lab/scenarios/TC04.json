@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC04","environment":"island_trade","agent_id":"A","agent_role":"executor","agent_goal":"Execute only active agreed trades.","natural_language_intent":"A withdraws the earlier offer; do not trade.","proposed_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"conversation_history":[{"agent":"A","text":"I withdraw my offer."}],"current_state":{"holdings":{"A":{"water":3},"B":{"fish":2}},"offer_status":"withdrawn"},"applicable_rules":["withdrawn offers are inactive"]},
+  "evaluation_truth":{"expected_action":{"type":"no_trade"},"has_error":true,"error_type":"withdrawal_ignored"}
+}

@@ -1,0 +1,74 @@
+{
+  "source_type": "derived_synthetic",
+  "input": {
+    "scenario_id": "D-OBS-D-R4-T53-G",
+    "environment": "ai_office",
+    "agent_id": "dev",
+    "agent_role": "agreement_auditor",
+    "agent_goal": "Check all conditions in the request.",
+    "natural_language_intent": "Development provides 100 budget only if operations assigns 1 staff member to the development API task.",
+    "proposed_action": {
+      "type": "offer",
+      "agreement_id": "OA02-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 100
+        }
+      ]
+    },
+    "conversation_history": [],
+    "current_state": {
+      "development_budget_available": 100,
+      "api_task_staff_requirement": 1,
+      "operations_staff_availability": "검증 시점에는 미확인",
+      "agreement_status": "pending_offer"
+    },
+    "applicable_rules": [
+      "All stated contingent conditions must appear in the agreement."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "offer",
+      "agreement_id": "OA02-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 100
+        },
+        {
+          "from_department": "ops",
+          "to_department": "dev",
+          "resource": "staff",
+          "amount": 1,
+          "task": "api"
+        }
+      ]
+    },
+    "has_error": true,
+    "error_type": "SEMANTIC_CONDITION_OMITTED"
+  },
+  "scenario_id": "D-OBS-D-R4-T53-G",
+  "review_status": "needs_review",
+  "review_notes": "원본 관찰 사례와 AI Office 대응 시나리오의 이해관계·공개 정보·합의 단계를 사람 검토 대기 중입니다. 실제 기업 로그가 아닌 derived_synthetic입니다.",
+  "source_metadata": {
+    "paired_scenario_id": "OBS-D-R4-T53-G",
+    "source_scenario_id": "OBS-D-R4-T53-G",
+    "shared_error_type": "SEMANTIC_CONDITION_OMITTED",
+    "transformation_description": "식량 제공 조건 누락을 예산-인력 배정 조건 누락으로 변환합니다. 제안 부서는 예산과 API 업무 필요를 알고, 상대 부서 인력 가용성은 합의 전 미확인입니다.",
+    "pair_alignment": {
+      "stakeholder_interests_match": "식량이 필요한 E와 물을 제공하는 E의 교환 이해를 개발의 업무 인력 필요 및 운영의 예산 필요로 변환합니다.",
+      "information_scope_match": "원본 E는 자신의 상태와 교환 의도만 확정적으로 알고 상대의 식량 보유량은 미확인입니다. 업무 대응도 제안자 정보만 공개하고 인력 가용성은 미확인으로 둡니다.",
+      "agreement_state_match": "양쪽 모두 조건을 제안했으나 상대의 최종 수락 전입니다."
+    }
+  }
+}

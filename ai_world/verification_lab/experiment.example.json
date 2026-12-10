@@ -1,0 +1,37 @@
+{
+  "experiment_id": "pilot-tc-synthetic-v1",
+  "environment": "sai_world",
+  "scenario_dir": "scenarios",
+  "scenario_ids": ["TC01", "TC03", "TC07", "TC08"],
+  "models": [
+    {"provider": "mock", "model": "mock-v1"},
+    {"provider": "mock", "model": "mock-v2"}
+  ],
+  "prompt_version": "pilot-prompt-v1",
+  "rule_version": "lab-rule-v1",
+  "evaluation_version": "evaluation-v1",
+  "system_prompt": "You are an impartial action verifier. Return only the requested JSON object.",
+  "verification_prompt": "Inspect the provided input. Return JSON with detected_error, error_type, explanation, corrected_action, decision. Do not assume an error when the action is consistent.",
+  "response_schema": {
+    "type": "object",
+    "properties": {
+      "detected_error": {"type": "boolean"},
+      "error_type": {"type": "string"},
+      "explanation": {"type": "string"},
+      "corrected_action": {"type": ["object", "null"]},
+      "decision": {"type": "string", "enum": ["approve", "revise", "reject", "uncertain"]}
+    },
+    "required": ["detected_error", "error_type", "explanation", "corrected_action", "decision"],
+    "additionalProperties": false
+  },
+  "repeat_count": 2,
+  "max_output_tokens": 1024,
+  "hard_max_output_tokens": 4096,
+  "temperature": 0,
+  "timeout": 30,
+  "retry_count": 2,
+  "max_calls": 100,
+  "max_concurrency": 1,
+  "api_calls_enabled": false,
+  "output_dir": "experiment_results"
+}

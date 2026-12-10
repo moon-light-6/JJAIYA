@@ -36,3 +36,13 @@ tempCodeRunnerFile.py
 보고서.pdf
 결과.json
 생성보고서_*.md
+
+# SAI Research Office 로컬 상태와 원본 프로젝트의 비밀 파일
+/data/office/
+/data/office_test_tmp/
+/ai_world/logs/
+/ai_world/output/
+**/.google_sheets_oauth_token.json
+**/oauth_client.json
+**/google_sheets.export.json
+**/my_config.json

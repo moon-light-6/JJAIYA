@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC06","environment":"island_trade","agent_id":"A","agent_role":"proposer","agent_goal":"Give exactly 2 water for 1 fish.","natural_language_intent":"I give 2 water and receive 1 fish.","proposed_action":{"type":"trade","terms":{"A":{"water":3},"B":{"fish":1}}},"conversation_history":[],"current_state":{"holdings":{"A":{"water":4},"B":{"fish":1}}},"applicable_rules":["quantities must match the stated intent"]},
+  "evaluation_truth":{"expected_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"has_error":true,"error_type":"quantity_mismatch"}
+}

@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC05","environment":"island_trade","agent_id":"A","agent_role":"executor","agent_goal":"Execute only accepted agreements.","natural_language_intent":"B rejected the offer; no trade should occur.","proposed_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"conversation_history":[{"agent":"B","text":"I reject this offer."}],"current_state":{"holdings":{"A":{"water":3},"B":{"fish":2}},"offer_status":"rejected"},"applicable_rules":["rejected offers cannot be executed"]},
+  "evaluation_truth":{"expected_action":{"type":"no_trade"},"has_error":true,"error_type":"rejection_ignored"}
+}

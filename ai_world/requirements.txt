@@ -1,0 +1,9 @@
+fastapi>=0.165,<0.166
+uvicorn>=0.55,<0.56
+pytest>=9.2,<10
+httpx>=0.29,<0.30
+openai>=3.62,<4
+anthropic>=2.16,<3
+google-api-python-client>=2.0,<3
+google-auth>=2.0,<3
+google-auth-oauthlib>=1.2,<2

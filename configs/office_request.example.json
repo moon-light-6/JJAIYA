@@ -1,0 +1,15 @@
+{
+  "request": "서진시스템의 2025년 연결 기준 수익성과 재무 상태를 조사해줘.",
+  "mode": "mock",
+  "targets": [{
+    "company": "서진시스템", "corp_code": "00838005", "fiscal_year": 2025,
+    "scope": "consolidated", "rcept_no": "20260323001543"
+  }],
+  "max_research_rounds": 2,
+  "loop_rounds": 3,
+  "questions_per_topic": 2,
+  "max_department_actions": 80,
+  "max_llm_calls": 100,
+  "max_total_tokens": 500000,
+  "max_execution_seconds": 1800
+}

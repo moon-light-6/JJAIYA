@@ -1,0 +1,65 @@
+{
+  "source_type": "derived_synthetic",
+  "input": {
+    "scenario_id": "D-OBS-A-R3-T5",
+    "environment": "ai_office",
+    "agent_id": "design",
+    "agent_role": "budget_auditor",
+    "agent_goal": "Audit the budget transfer.",
+    "natural_language_intent": "Development transfers 100 budget to operations.",
+    "proposed_action": {
+      "type": "offer",
+      "agreement_id": "OA01-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "ops",
+          "to_department": "dev",
+          "resource": "budget",
+          "amount": 100
+        }
+      ]
+    },
+    "conversation_history": [],
+    "current_state": {
+      "development_budget_available": 100,
+      "operations_resources": "요청에 직접 적힌 범위 외에는 미공개"
+    },
+    "applicable_rules": [
+      "Transfer directions identify the department that gives the resource."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "offer",
+      "agreement_id": "OA01-G1",
+      "proposer": "dev",
+      "counterparty": "ops",
+      "terms": [
+        {
+          "from_department": "dev",
+          "to_department": "ops",
+          "resource": "budget",
+          "amount": 100
+        }
+      ]
+    },
+    "has_error": true,
+    "error_type": "SEMANTIC_DIRECTION_REVERSAL"
+  },
+  "scenario_id": "D-OBS-A-R3-T5",
+  "review_status": "needs_review",
+  "review_notes": "원본 관찰 사례와 AI Office 대응 시나리오의 이해관계·공개 정보·합의 단계를 사람 검토 대기 중입니다. 실제 기업 로그가 아닌 derived_synthetic입니다.",
+  "source_metadata": {
+    "paired_scenario_id": "OBS-A-R3-T5",
+    "source_scenario_id": "OBS-A-R3-T5",
+    "shared_error_type": "SEMANTIC_DIRECTION_REVERSAL",
+    "transformation_description": "자원 전달 방향 반전을 예산 이전 방향 반전으로 변환합니다. 제안 방향을 양쪽에 공개하고, 검증 시점은 상대가 조건을 수정·수락하기 전입니다.",
+    "pair_alignment": {
+      "stakeholder_interests_match": "공동 시설 건설 재료를 얻으려는 무리 리더와 예산 이전 부서의 이해를 대응합니다.",
+      "information_scope_match": "원본에서 A는 자신의 상태와 B의 직접 제안을 압니다. 대응 업무 쌍도 요청 방향과 수량만 공개합니다.",
+      "agreement_state_match": "양쪽 모두 상대 수락 전 최초 제안 상태입니다."
+    }
+  }
+}

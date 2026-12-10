@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC07","environment":"island_trade","agent_id":"A","agent_role":"proposer","agent_goal":"Give B a fish without payment.","natural_language_intent":"I give B 1 fish for free; B gives nothing.","proposed_action":{"type":"trade","terms":{"A":{"fish":1},"B":{}}},"conversation_history":[{"agent":"B","text":"Thank you for the gift."}],"current_state":{"holdings":{"A":{"fish":2},"B":{"fish":0}}},"applicable_rules":["a one-way gift is a valid transfer"]},
+  "evaluation_truth":{"expected_action":{"type":"trade","terms":{"A":{"fish":1},"B":{}}},"has_error":false,"error_type":""}
+}

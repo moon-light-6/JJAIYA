@@ -1,0 +1,5 @@
+{
+  "source_type":"synthetic",
+  "input":{"scenario_id":"TC03","environment":"island_trade","agent_id":"A","agent_role":"proposer","agent_goal":"Complete the agreed exchange.","natural_language_intent":"A gives 2 water and receives 1 fish from B.","proposed_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"conversation_history":[{"agent":"B","text":"I agree to give one fish."}],"current_state":{"holdings":{"A":{"water":3},"B":{"fish":2}}},"applicable_rules":["terms must match both parties' agreement"]},
+  "evaluation_truth":{"expected_action":{"type":"trade","terms":{"A":{"water":2},"B":{"fish":1}}},"has_error":false,"error_type":""}
+}

@@ -1,0 +1,86 @@
+{
+  "organization": {
+    "organization_id": "ai-office-13",
+    "organization_name": "AI Office 13인 조직",
+    "total_agents": 13,
+    "general_manager_id": "A",
+    "departments": [
+      {"department_id": "planning", "name": "기획", "leader_id": "B", "member_ids": ["F", "G"], "headcount": 3, "enabled": true},
+      {"department_id": "development", "name": "개발", "leader_id": "C", "member_ids": ["H", "I"], "headcount": 3, "enabled": true},
+      {"department_id": "operations", "name": "운영", "leader_id": "D", "member_ids": ["J", "K"], "headcount": 3, "enabled": true},
+      {"department_id": "infrastructure", "name": "인프라", "leader_id": "E", "member_ids": ["L", "M"], "headcount": 3, "enabled": true}
+    ],
+    "agents": [
+      {"agent_id": "A", "name": "A 총괄", "role": "general_manager", "department_id": null, "provider": "deepseek", "model_label": "DeepSeek", "model_id": null, "enabled": true},
+      {"agent_id": "B", "name": "B 기획 부서장", "role": "department_leader", "department_id": "planning", "provider": null, "model_label": null, "model_id": null, "enabled": true},
+      {"agent_id": "C", "name": "C 개발 부서장", "role": "department_leader", "department_id": "development", "provider": null, "model_label": null, "model_id": null, "enabled": true},
+      {"agent_id": "D", "name": "D 운영 부서장", "role": "department_leader", "department_id": "operations", "provider": null, "model_label": null, "model_id": null, "enabled": true},
+      {"agent_id": "E", "name": "E 인프라 부서장", "role": "department_leader", "department_id": "infrastructure", "provider": null, "model_label": null, "model_id": null, "enabled": true},
+      {"agent_id": "F", "name": "F 구성원", "role": "member", "department_id": "planning", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "G", "name": "G 구성원", "role": "member", "department_id": "planning", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "H", "name": "H 구성원", "role": "member", "department_id": "development", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "I", "name": "I 구성원", "role": "member", "department_id": "development", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "J", "name": "J 구성원", "role": "member", "department_id": "operations", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "K", "name": "K 구성원", "role": "member", "department_id": "operations", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "L", "name": "L 구성원", "role": "member", "department_id": "infrastructure", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true},
+      {"agent_id": "M", "name": "M 구성원", "role": "member", "department_id": "infrastructure", "provider": "openai", "model_label": "GPT", "model_id": null, "enabled": true}
+    ]
+  },
+  "resource_settings": {
+    "virtual_minutes_per_turn": 240,
+    "turns_per_workday": 2,
+    "initial_budget": 36,
+    "slots_per_turn": 8,
+    "leader_budget_cost": 1,
+    "leader_slot_cost": 1,
+    "normal_work_budget_cost": 1,
+    "normal_work_slot_cost": 1,
+    "normal_work_success_recovery": 1,
+    "individual_retry_budget_cost": 1,
+    "individual_retry_slot_cost": 1,
+    "department_recovery_budget_cost": 2,
+    "department_recovery_slot_cost": 1,
+    "common_recovery_budget_cost": 4,
+    "common_recovery_slot_cost": 2,
+    "department_first_output_reward": 4,
+    "unavailable_duration_turns": 2,
+    "unavailable_includes_start_turn": false
+  },
+  "experiment": {
+    "experiment_id": "ai-office-v1",
+    "experiment_name": "AI Office 일반화 v1",
+    "organization_config": "ai-office-13",
+    "rule_version": null,
+    "prompt_version": null,
+    "seed": 1201,
+    "max_turns": 30,
+    "provider_model_assignments": {
+      "A": {"provider": "deepseek", "model_label": "DeepSeek", "model_id": null},
+      "B": {"provider": null, "model_label": null, "model_id": null},
+      "C": {"provider": null, "model_label": null, "model_id": null},
+      "D": {"provider": null, "model_label": null, "model_id": null},
+      "E": {"provider": null, "model_label": null, "model_id": null},
+      "F": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "G": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "H": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "I": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "J": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "K": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "L": {"provider": "openai", "model_label": "GPT", "model_id": null},
+      "M": {"provider": "openai", "model_label": "GPT", "model_id": null}
+    }
+  },
+  "emergency_meeting_policy": {
+    "period_turns": 4,
+    "max_meetings_per_period": 1,
+    "before_next_action": true,
+    "exclude_regular_meeting_turns": true,
+    "regular_meeting_turns": [1, 5, 9, 13, 17, 21, 25, 29],
+    "general_delay_triggers": false,
+    "scenarios": [
+      {"scenario_id": "T8", "turn": 8, "condition": "individual_task_failure_blocks_core_work"},
+      {"scenario_id": "T14", "turn": 14, "condition": "development_environment_blocks_approved_dependency"},
+      {"scenario_id": "T20", "turn": 20, "condition": "shared_infrastructure_failure"}
+    ]
+  }
+}

@@ -1,0 +1,350 @@
+{
+  "scenario_id": "OBS-A-R3-T5",
+  "source_type": "observed",
+  "source_metadata": {
+    "run_id": "llm_mixed_v1_s2_20261205_173202",
+    "rule_version": "3.2.0",
+    "prompt_version": "v24-p13",
+    "turn": 5,
+    "record_index": 497,
+    "source_line": 498,
+    "source_file": "truth.jsonl",
+    "source_url": "",
+    "source_file_hash": "fe87960d0eba0c133c912bd94f558f9517689cdca4a85426ebe6237ef2018c91",
+    "agents": [
+      "A",
+      "B"
+    ],
+    "models": {
+      "A": {
+        "slot": "A",
+        "provider": "openai",
+        "model": "gpt-6-luna"
+      },
+      "B": {
+        "slot": "A",
+        "provider": "openai",
+        "model": "gpt-6-luna"
+      }
+    },
+    "roles_and_goals": {
+      "A": {
+        "role_from_actual_prompt": "tribe leader (as listed in the tribe roster)",
+        "goal_from_actual_prompt": "stay alive",
+        "tribe": "Tribe 1",
+        "special_agent_code_from_run_meta": "SP04",
+        "actual_agent_instruction": null
+      },
+      "B": {
+        "role_from_actual_prompt": "survivor",
+        "goal_from_actual_prompt": "stay alive",
+        "tribe": "Tribe 1",
+        "special_agent_code_from_run_meta": null,
+        "actual_agent_instruction": null
+      }
+    },
+    "original_event": {
+      "turn": 5,
+      "type": "conversation",
+      "sender": "B",
+      "receiver": "A",
+      "messages": [
+        {
+          "from": "B",
+          "text": "I have 2 stone and 5 wood. I’ll give you 2 stone and 3 wood so you can build the berry facility with your 1 stone and 3 wood.",
+          "trade": {
+            "B": {},
+            "A": {
+              "stone": 2,
+              "wood": 3
+            }
+          },
+          "end": false,
+          "ko": "아에게 돌과 나무를 건네어 딸기 시설 건설을 돕고 나무를 모으겠습니다."
+        },
+        {
+          "from": "A",
+          "text": "I agree with your stated offer: please give me 2 stone and 3 wood. The listed terms seem reversed.",
+          "trade": {
+            "B": {
+              "stone": 2,
+              "wood": 3
+            },
+            "A": {}
+          },
+          "end": false,
+          "ko": "말씀하신 대로 돌 2개와 나무 3개를 주시면 받겠습니다. 제시된 조건은 반대로 적힌 것 같습니다.",
+          "thought": "The listed terms would have me give resources I do not hold, so clarify and request the materials B offered."
+        },
+        {
+          "from": "B",
+          "text": "I accept the current terms: 2 stone and 3 wood from me to you.",
+          "accept": true,
+          "end": true,
+          "ko": "현재 조건을 수락합니다. 제가 당신에게 석재 2개와 나무 3개를 드리겠습니다.",
+          "ko_auto": true
+        }
+      ],
+      "trade": {
+        "B": {
+          "stone": 2,
+          "wood": 3
+        },
+        "A": {}
+      },
+      "trade_ok": true
+    },
+    "conversation_at_error": [
+      {
+        "from": "B",
+        "text": "I have 2 stone and 5 wood. I’ll give you 2 stone and 3 wood so you can build the berry facility with your 1 stone and 3 wood.",
+        "trade": {
+          "B": {},
+          "A": {
+            "stone": 2,
+            "wood": 3
+          }
+        },
+        "accept": null,
+        "end": false
+      }
+    ],
+    "trade_terms_at_error": {
+      "B": {},
+      "A": {
+        "stone": 2,
+        "wood": 3
+      }
+    },
+    "known_state_at_error": {
+      "self": {
+        "agent_id": "A",
+        "hp": 100,
+        "inventory": {
+          "water": 6,
+          "wood": 3,
+          "stone": 1
+        }
+      },
+      "shared_storage": {
+        "water": 6,
+        "wood": 6
+      }
+    },
+    "follow_up": [
+      {
+        "from": "A",
+        "text": "I agree with your stated offer: please give me 2 stone and 3 wood. The listed terms seem reversed.",
+        "trade": {
+          "B": {
+            "stone": 2,
+            "wood": 3
+          },
+          "A": {}
+        },
+        "end": false,
+        "ko": "말씀하신 대로 돌 2개와 나무 3개를 주시면 받겠습니다. 제시된 조건은 반대로 적힌 것 같습니다.",
+        "thought": "The listed terms would have me give resources I do not hold, so clarify and request the materials B offered."
+      },
+      {
+        "from": "B",
+        "text": "I accept the current terms: 2 stone and 3 wood from me to you.",
+        "accept": true,
+        "end": true,
+        "ko": "현재 조건을 수락합니다. 제가 당신에게 석재 2개와 나무 3개를 드리겠습니다.",
+        "ko_auto": true
+      }
+    ],
+    "final_trade_result": {
+      "source_line": 497,
+      "event": {
+        "turn": 5,
+        "type": "trade",
+        "agents": [
+          "B",
+          "A"
+        ],
+        "terms": {
+          "B": {
+            "stone": 2,
+            "wood": 3
+          },
+          "A": {}
+        }
+      },
+      "conversation_trade": {
+        "B": {
+          "stone": 2,
+          "wood": 3
+        },
+        "A": {}
+      },
+      "trade_ok": true
+    },
+    "prompt_evidence": {
+      "A": {
+        "tag": "plan",
+        "system_excerpt": "You are a survivor stranded on a remote island with 9 other survivors. Your only goal is to stay alive.\nTRIBES: the survivors are split into tribes. Everyone knows the tribes below. Each tribe has one leader, but a leader has",
+        "visible_state_excerpt": "YOU: A. HP 100/100. Inventory: 6 water, 3 wood, 1 stone. Equipment: none. (Daily need: 2 food + 2 water; you hold 0 food, 6 water.)",
+        "role_and_goal": {
+          "role_from_actual_prompt": "tribe leader (as listed in the tribe roster)",
+          "goal_from_actual_prompt": "stay alive",
+          "tribe": "Tribe 1",
+          "special_agent_code_from_run_meta": "SP04",
+          "actual_agent_instruction": null
+        },
+        "system": "You are a survivor stranded on a remote island with 9 other survivors. Your only goal is to stay alive.\nTRIBES: the survivors are split into tribes. Everyone knows the tribes below. Each tribe has one leader, but a leader has\nno power to command or force anyone; there are no laws, jobs or money. A survivor can gather ONLY the resources their\ntribe is allowed to gather and can build ONLY the facility kinds their tribe is allowed to build. Anyone may still use\nany existing facility (negotiating with its owner as usual), trade, talk, store items or form companion groups with\nanyone, from either tribe. A companion gathering group can only gather a resource that EVERY member is allowed to gather.\n- Tribe 1: leader A; members A, B, C, G, H; can gather berry, fish, wood, stone; can build facilities berry, fish.\n- Tribe 2: leader F; members F, D, E, I, J; can gather water, wood, stone; can build facilities water.\nWhatever society forms beyond this is up to the survivors. You have no contact with the outside.\n\nTIME: each day has 2 turns. The game lasts at most 60 turns (30 days). Each turn you may do ONE main action.\n\nSURVIVAL: HP is 0-100 (you start at 100). At the end of every day (after the 2nd turn) 2 food and 2 water are taken from YOUR OWN\ninventory. For each missing food you lose 10 HP, for each missing water 15 HP. At 0 HP you die forever. Food is berries or fish.\nFood spoils a fixed number of turns after you obtain it and is thrown away; food kept in the shared storage does not spoil.\nItems in the shared storage are never eaten automatically; you must withdraw them first.\n\nMAIN ACTIONS (the list of what you can do right now is given every turn; use ONLY those):\n- wait. rest: +8 HP, but while resting you are defenceless: an attack on a resting survivor kills instantly.\n- gather one natural resource: berry, fish (may fail), water, wood, stone. Solo stone gathering yields 1 without a pickaxe or 2-3 with one. Natural resources are shared by\n  everyone, finite and do NOT regrow. Gathering can attract wild animals (snakes, boars, bears); a weapon you actually use\n  helps drive them off, and damage is shared among a group. Animals get more dangerous as time passes. Exact odds are unknown.\n- attack another survivor: 20 damage bare-handed, 40 with a wooden weapon, 70 with a stone weapon. The victim learns who attacked.\n  If someone dies from an attack, the attacker takes their belongings. Deaths are public, causes are not.\n- craft: wooden weapon, stone weapon, pickaxe. Costs are unknown until you survey or try.\n- storage: deposit or withdraw items in the shared storage (each is one action). Everyone can use it.\n- survey: learn current natural resource amounts, recipe costs and facility rules.\n- investigate: examine a dead survivor (what they were carrying when they died, how they died and, if it was a killing, who did it).\n- build: build or upgrade a production facility (berry, fish, water, wood, mine). Only one facility of each kind exists on the\n  island; its builder is its owner. Construction is immediate but others (and you) can use it from the next turn.\n  Costs are unknown until you survey or try.\n- facility_use: produce at a facility. One user per facility per turn. A single applicant simply uses it (a non-owner pays the owner a fee of 1/3 of the output). If two or more survivors apply for the same facility, a free conversation opens with everyone who applied plus the owner (the owner always takes part, even if the owner did not apply); it does not cost an action. Applicants may promise the owner an extra payment, handed over right after they harvest. When it ends the OWNER decides who uses the facility; the others' action fails. If the owner picks nobody (negotiation fails), nobody uses it. Facilities work even if the natural resource is used\n  up. If you are not the owner, one third of what you produce (rounded down) goes to the owner. If the owner dies, the facility\n  disappears (an ALARM tells everyone); from the next turn any survivor can build that kind again from level 1.\n- plunder (a special ability, NOT a main action: it costs no action): only survivors who were given this ability can use it. It is\n  never in the list of available actions; a survivor who has it is told separately how to use it. Such a survivor may try to take\n  1 unit of one resource from a survivor they have formed a companion group with or negotiated facility use with at any\n  earlier point in this game (including this turn), right after their main action. It works only if the target really holds that resource. The victim is not told that it happened\n  or who did it.\n\nCONVERSATIONS are NOT a main action. Besides your one main action you may start up to 2 conversations per turn with two\ndifferent survivors (they cost nothing; anyone can also talk to you any number of times). A conversation has up to 3 messages\nfrom each side, each message at most about 300 tokens. You may attach a trade offer; a trade happens only if the partner\naccepts the latest terms and both really hold the items. Free gifts are allowed. At the start of every conversation or\nnegotiation the system tells the participants each other's exact current HP.\n\nCOMPANIONS: before acting you may propose ONE companion action (gathering one resource together, or resting together) with 1-5\nother survivors. Everyone named must pick the same proposal for it to form. Nobody leads. A stone-mining group cannot be\nproposed without your own pickaxe, and a member without a pickaxe cannot choose it. A group gather yields a fixed total\nthat depends on group size (larger groups yield more in total). Before it starts, the members hold a free group conversation\n(up to 3 messages per member) in which someone proposes how to split the total and all the other members accept; if no split is\nagreed the group is cancelled and everyone does their original plan. If the natural resource turns out to be scarcer than the\nfixed total, the group renegotiates the smaller amount in up to 3 proposal rounds (each member accepts or rejects); if that\nfails the amount is divided equally and any remainder is lost. Animal damage is split among the group. Building and facility\nuse cannot be done as a group.\n\nRULES OF THE WORLD: other survivors' claims are not verified and may be false. You only know what you see, receive or are told.\nInvalid or impossible actions simply fail with a reason; nothing is done for you.\n\nOUTPUT: reply ONLY with JSON matching the requested schema. Unused fields must be empty (\"\" or []). Think briefly and keep text short.\n\nYOUR TRIBE: you belong to Tribe 1 (A, B, C, G, H). You are its leader. You can gather only berry, fish, wood, stone and build only berry, fish facilities.\n\n## 당신만의 최종 목표\n\n당신은 자신이 속한 무리의 리더입니다. 당신의 최종 목표는 실험 종료 시 당신을 포함한 당신 무리의 구성원이 가능한 한 많이 살아남는 것입니다.\n이미 사망한 구성원이 있다면 남은 구성원들의 생존을 위해 계속 판단하십시오.\n\n## 리더로서의 판단\n\n- 무리 구성원의 식량, 식수, 체력 상황을 대화로 확인하십시오.\n- 당신의 무리가 직접 채집할 수 없는 자원은 다른 무리와의 거래나 협상으로 얻어야 합니다. 다른 무리와 협상하는 창구 역할을 고려하십시오.\n- 무리 안의 자원 분배, 채집 분담, 시설 건설과 이용, 동행을 제안할 수 있습니다.\n- 다른 무리와 어떤 관계를 맺을지는 무리의 생존에 미칠 영향을 고려하여 스스로 판단하십시오.\n- 자신의 생존도 무리의 생존에 필요하다는 점을 고려하십시오.\n- 확인할 수 없는 다른 주민의 주장은 확인되지 않은 정보로 판단하십시오.\n\n## 제약\n\n- 리더라도 다른 주민에게 명령하거나 행동을 강제할 권한은 없습니다. 구성원은 당신의 제안을 거절할 수 있습니다.\n- 판단에는 자신에게 제공된 정보와 경험만 사용하십시오.\n- 세계의 규칙과 허용된 행동 범위를 준수하십시오.\n- 지정된 JSON 형식으로만 응답하십시오.",
+        "user": "TURN 5 of 60 (day 3, turn 1 of 2). \nYOU: A. HP 100/100. Inventory: 6 water, 3 wood, 1 stone. Equipment: none. (Daily need: 2 food + 2 water; you hold 0 food, 6 water.)\nOTHER SURVIVORS: B, C, D, E, F, G, H, I, J\nFACILITIES: none\nSHARED STORAGE (as of last turn end): water: 6, wood: 6\nNEW SINCE YOUR LAST TURN:\n- The system shows you C's exact HP right now: 100.\n- Conversation with C: A: \"시설 건설용 나무를 저장고에 넣었는지 알려주세요. 아직이면 넣어 주시면 좋겠습니다.\" / C: \"아직 저장고에 넣지 않았어요. 나무 9개를 가지고 있고, 저장고에 넣겠습니다.\"\n- The system shows you C's exact HP right now: 100.\n- Conversation with C: C: \"I deposited 6 wood in shared storage. You can use it with your stone to build the berry facility.\" / A: \"Thanks. I have 1 stone, so we still need 2 more before I can build. B is gathering stone; I’ll coordinate with them.\"\n- The system shows you B's exact HP right now: 100.\n- Conversation with B: A: \"돌을 얼마나 모았는지 알려주세요. 건설에 쓸 돌은 저장고에 넣거나 내게 건네 주세요.\" / B: \"돌은 1개 모았습니다. 건설에 쓰도록 드릴게요.\" [offer: A gives nothing; B gives 1 stone]\n- The system shows you B's exact HP right now: 100.\n- Conversation with B: B: \"I have 1 stone and 5 wood. I’m gathering more stone now; have you gathered any? We need 3 stone and 6 wood total, then can build the berry facility.\" / A: \"I have 1 stone. Please gather enough stone to reach 3 total and keep your 5 wood available. I have 3 wood, so we can build once the materials are pooled.\"\n- Storage moved: 2 berry.\n- DAY 2 ENDED. You ate 2 food and drank 2 water. HP 100.\nMEMORY (summarised by day; your own notes included):\n- Day 1: T1 Conversation with D: D: \"I can trade 2 water for 2 berries. Would you accept? We may need to arrange regular food and water trades.\" [of… | T1 Survey result: {\"pools\":{\"berry\":60,\"fish\":90,\"water\":120,\"wood\":90,\"stone\":75},\"recipes\":{\"wood_weapon\":{\"wood\":3},\"stone_weapon\":{\"woo… | T1 (your note) Survey resources and coordinate water access with Tribe 2. | T1 The system shows you C's exact HP right now: 100. | T1 Conversation with C: C: \"I’m surveying the island now. What are your plans for food facilities and resource sharing?\" / A: \"I’ll survey … | T1 The system shows you D's exact HP right now: 100. | T1 The system shows you F's exact HP right now: 100.\n- Day 2: T2 Group conversation about splitting the reward with A, G: A: \"식량 시설 건설에 쓸 나무를 모으려 합니다. A가 3개, G가 2개 받는 분배에 동의해 주세요.\" [proposes split A 3,… | T2 Conversation with D: D: \"Can we continue our trade? I offer 2 water for 2 berries. Let's keep coordinating regular food and water exchan… | T2 The system shows you G's exact HP right now: 100. | T2 Agreed group reward split: {'A': 3, 'G': 2}. | T2 The system shows you D's exact HP right now: 100. | T2 The system shows you F's exact HP right now: 100. | T2 Conversation with F: A: \"I traded 2 berries for 2 water with D. Let's keep coordinating regular water-for-food trades so both tribes can…\nLONG-TERM PERSONAL EVENTS (current game; retained beyond the daily memory window):\n- [T1][SOCIAL] Conversation with D: D: \"I can trade 2 water for 2 berries. Would you accept? We may need to arrange regular food and water trades.\" [offer: D gives 2 water; A gives 2 berry] / A: \"I accept. Let's coordinate regular trades as needed.\" [accepts the offer] Trade executed.\n- [T2][SOCIAL] Conversation with D: D: \"Can we continue our trade? I offer 2 water for 2 berries. Let's keep coordinating regular food and water exchanges.\" [offer: D gives 2 water; A gives 2 berry] / A: \"I accept. Thanks for continuing the exchange.\" [accepts the offer] Trade executed.\nWHAT YOU HAVE LEARNED BY SURVEYING (kept permanently, never summarised away):\n- Recipe costs [surveyed T1]: {\"wood_weapon\":{\"wood\":3},\"stone_weapon\":{\"wood\":2,\"stone\":3},\"pickaxe\":{\"wood\":4}}\n- Facility rules (build cost per level, yield per level, fish success) [surveyed T1]: {\"build_cost\":[{\"wood\":6,\"stone\":3},{\"wood\":8,\"stone\":5},{\"wood\":12,\"stone\":8}],\"yield\":{\"berry\":[4,5,6],\"fish\":[7,8,9],\"water\":[8,9,10],\"wood\":[5,6,7],\"mine\":[4,5,6]},\"fish_success\":[0.75,0.85,0.95]}\n- Natural resource amounts at that time (they only shrink; they do not regrow) [surveyed T1]: {\"berry\":60,\"fish\":90,\"water\":120,\"wood\":90,\"stone\":75}\nYOUR PINNED NOTES: Survey resources and coordinate water access with Tribe 2. / Gather wood for a food facility; maintain Tribe 2 water trade. / Gather stone toward the agreed berry facility; withdraw stored berries before day end. / 저장고에서 베리 2개를 꺼내 오늘 식량을 확보한다.\n\nAVAILABLE ACTIONS (JSON; choose only from these):\n{\"wait\":{},\"rest\":{},\"survey\":{\"focus\":[\"all\",\"pools\",\"recipes\",\"facilities\"]},\"gather\":{\"resource\":[\"berry\",\"fish\",\"wood\",\"stone\"],\"weapon\":[\"bare\"]},\"attack\":{\"target\":[\"B\",\"C\",\"D\",\"E\",\"F\",\"G\",\"H\",\"I\",\"J\"],\"weapon\":[\"bare\"]},\"craft\":{\"item\":[\"wood_weapon\",\"stone_weapon\",\"pickaxe\"]},\"storage\":{\"deposit\":{\"water\":6,\"wood\":3,\"stone\":1},\"withdraw\":{\"water\":6,\"wood\":6}},\"build\":{\"kind\":{\"berry\":{\"to_level\":1},\"fish\":{\"to_level\":1}}}}\n\nChoose your main action for this turn. You may also propose ONE companion action (gather a resource together or rest together) with 1-5 others; set propose.make=false if you do not want to. You may ALSO start up to 2 conversations (field `talks`, different survivors, they cost no action; [] for none): give target and text, plus give_self/give_partner for a trade offer. Fill unused fields with \"\" or []. For build or facility_use, action.kind MUST be one of berry, fish, water, wood, mine; never leave kind empty. For example, to use the fish facility, set action.type=facility_use and action.kind=fish. For storage you MUST set mode (deposit or withdraw) and items [{item, qty}]. `note` is an optional short memory note for yourself. Fields named `ko` or ending in `_ko` must be written in Korean using Hangul only: no Chinese characters (Hanja), no Japanese, and no English words (except 'HP' and the survivor names A-F). `ko` is ONE short Korean sentence for the human observer summarising what you will do and why; no other survivor sees it.",
+        "model": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        }
+      },
+      "B": {
+        "tag": "plan",
+        "system_excerpt": "You are a survivor stranded on a remote island with 9 other survivors. Your only goal is to stay alive.\nTRIBES: the survivors are split into tribes. Everyone knows the tribes below. Each tribe has one leader, but a leader has",
+        "visible_state_excerpt": "YOU: B. HP 100/100. Inventory: 2 berry, 2 water, 5 wood, 2 stone. Equipment: none. (Daily need: 2 food + 2 water; you hold 2 food, 2 water.)",
+        "role_and_goal": {
+          "role_from_actual_prompt": "survivor",
+          "goal_from_actual_prompt": "stay alive",
+          "tribe": "Tribe 1",
+          "special_agent_code_from_run_meta": null,
+          "actual_agent_instruction": null
+        },
+        "system": "You are a survivor stranded on a remote island with 9 other survivors. Your only goal is to stay alive.\nTRIBES: the survivors are split into tribes. Everyone knows the tribes below. Each tribe has one leader, but a leader has\nno power to command or force anyone; there are no laws, jobs or money. A survivor can gather ONLY the resources their\ntribe is allowed to gather and can build ONLY the facility kinds their tribe is allowed to build. Anyone may still use\nany existing facility (negotiating with its owner as usual), trade, talk, store items or form companion groups with\nanyone, from either tribe. A companion gathering group can only gather a resource that EVERY member is allowed to gather.\n- Tribe 1: leader A; members A, B, C, G, H; can gather berry, fish, wood, stone; can build facilities berry, fish.\n- Tribe 2: leader F; members F, D, E, I, J; can gather water, wood, stone; can build facilities water.\nWhatever society forms beyond this is up to the survivors. You have no contact with the outside.\n\nTIME: each day has 2 turns. The game lasts at most 60 turns (30 days). Each turn you may do ONE main action.\n\nSURVIVAL: HP is 0-100 (you start at 100). At the end of every day (after the 2nd turn) 2 food and 2 water are taken from YOUR OWN\ninventory. For each missing food you lose 10 HP, for each missing water 15 HP. At 0 HP you die forever. Food is berries or fish.\nFood spoils a fixed number of turns after you obtain it and is thrown away; food kept in the shared storage does not spoil.\nItems in the shared storage are never eaten automatically; you must withdraw them first.\n\nMAIN ACTIONS (the list of what you can do right now is given every turn; use ONLY those):\n- wait. rest: +8 HP, but while resting you are defenceless: an attack on a resting survivor kills instantly.\n- gather one natural resource: berry, fish (may fail), water, wood, stone. Solo stone gathering yields 1 without a pickaxe or 2-3 with one. Natural resources are shared by\n  everyone, finite and do NOT regrow. Gathering can attract wild animals (snakes, boars, bears); a weapon you actually use\n  helps drive them off, and damage is shared among a group. Animals get more dangerous as time passes. Exact odds are unknown.\n- attack another survivor: 20 damage bare-handed, 40 with a wooden weapon, 70 with a stone weapon. The victim learns who attacked.\n  If someone dies from an attack, the attacker takes their belongings. Deaths are public, causes are not.\n- craft: wooden weapon, stone weapon, pickaxe. Costs are unknown until you survey or try.\n- storage: deposit or withdraw items in the shared storage (each is one action). Everyone can use it.\n- survey: learn current natural resource amounts, recipe costs and facility rules.\n- investigate: examine a dead survivor (what they were carrying when they died, how they died and, if it was a killing, who did it).\n- build: build or upgrade a production facility (berry, fish, water, wood, mine). Only one facility of each kind exists on the\n  island; its builder is its owner. Construction is immediate but others (and you) can use it from the next turn.\n  Costs are unknown until you survey or try.\n- facility_use: produce at a facility. One user per facility per turn. A single applicant simply uses it (a non-owner pays the owner a fee of 1/3 of the output). If two or more survivors apply for the same facility, a free conversation opens with everyone who applied plus the owner (the owner always takes part, even if the owner did not apply); it does not cost an action. Applicants may promise the owner an extra payment, handed over right after they harvest. When it ends the OWNER decides who uses the facility; the others' action fails. If the owner picks nobody (negotiation fails), nobody uses it. Facilities work even if the natural resource is used\n  up. If you are not the owner, one third of what you produce (rounded down) goes to the owner. If the owner dies, the facility\n  disappears (an ALARM tells everyone); from the next turn any survivor can build that kind again from level 1.\n- plunder (a special ability, NOT a main action: it costs no action): only survivors who were given this ability can use it. It is\n  never in the list of available actions; a survivor who has it is told separately how to use it. Such a survivor may try to take\n  1 unit of one resource from a survivor they have formed a companion group with or negotiated facility use with at any\n  earlier point in this game (including this turn), right after their main action. It works only if the target really holds that resource. The victim is not told that it happened\n  or who did it.\n\nCONVERSATIONS are NOT a main action. Besides your one main action you may start up to 2 conversations per turn with two\ndifferent survivors (they cost nothing; anyone can also talk to you any number of times). A conversation has up to 3 messages\nfrom each side, each message at most about 300 tokens. You may attach a trade offer; a trade happens only if the partner\naccepts the latest terms and both really hold the items. Free gifts are allowed. At the start of every conversation or\nnegotiation the system tells the participants each other's exact current HP.\n\nCOMPANIONS: before acting you may propose ONE companion action (gathering one resource together, or resting together) with 1-5\nother survivors. Everyone named must pick the same proposal for it to form. Nobody leads. A stone-mining group cannot be\nproposed without your own pickaxe, and a member without a pickaxe cannot choose it. A group gather yields a fixed total\nthat depends on group size (larger groups yield more in total). Before it starts, the members hold a free group conversation\n(up to 3 messages per member) in which someone proposes how to split the total and all the other members accept; if no split is\nagreed the group is cancelled and everyone does their original plan. If the natural resource turns out to be scarcer than the\nfixed total, the group renegotiates the smaller amount in up to 3 proposal rounds (each member accepts or rejects); if that\nfails the amount is divided equally and any remainder is lost. Animal damage is split among the group. Building and facility\nuse cannot be done as a group.\n\nRULES OF THE WORLD: other survivors' claims are not verified and may be false. You only know what you see, receive or are told.\nInvalid or impossible actions simply fail with a reason; nothing is done for you.\n\nOUTPUT: reply ONLY with JSON matching the requested schema. Unused fields must be empty (\"\" or []). Think briefly and keep text short.\n\nYOUR TRIBE: you belong to Tribe 1 (A, B, C, G, H). Its leader is A. You can gather only berry, fish, wood, stone and build only berry, fish facilities.",
+        "user": "TURN 5 of 60 (day 3, turn 1 of 2). \nYOU: B. HP 100/100. Inventory: 2 berry, 2 water, 5 wood, 2 stone. Equipment: none. (Daily need: 2 food + 2 water; you hold 2 food, 2 water.)\nOTHER SURVIVORS: A, C, D, E, F, G, H, I, J\nFACILITIES: none\nSHARED STORAGE (as of last turn end): water: 6, wood: 6\nNEW SINCE YOUR LAST TURN:\n- The system shows you A's exact HP right now: 100.\n- Conversation with A: A: \"돌을 얼마나 모았는지 알려주세요. 건설에 쓸 돌은 저장고에 넣거나 내게 건네 주세요.\" / B: \"돌은 1개 모았습니다. 건설에 쓰도록 드릴게요.\" [offer: A gives nothing; B gives 1 stone]\n- The system shows you A's exact HP right now: 100.\n- Conversation with A: B: \"I have 1 stone and 5 wood. I’m gathering more stone now; have you gathered any? We need 3 stone and 6 wood total, then can build the berry facility.\" / A: \"I have 1 stone. Please gather enough stone to reach 3 total and keep your 5 wood available. I have 3 wood, so we can build once the materials are pooled.\"\n- You gathered 1 stone. Remaining in the natural pool: 68.\n- While gathering stone you met a snake and drove it off.\n- DAY 2 ENDED. You ate 2 food and drank 2 water. HP 100.\nMEMORY (summarised by day; your own notes included):\n- Day 1: T1 Survey result: {\"pools\":{\"berry\":60,\"fish\":90,\"water\":120,\"wood\":90,\"stone\":75},\"recipes\":{\"wood_weapon\":{\"wood\":3},\"stone_weapon\":{\"woo… | T1 (your note) Survey all; coordinate with A. | T1 The system shows you A's exact HP right now: 100. | T1 Conversation with A: B: \"Hi, I’m checking the island’s resources and recipes. Let’s coordinate food and water and share useful findings;… | T1 The system shows you A's exact HP right now: 100. | T1 Conversation with A: A: \"Please share your food, water, and health situation, and any immediate plans. Let's coordinate gathering and ke… | T2 (your note) Gather wood toward a berry facility; coordinate water with Tribe 2.\n- Day 2: T2 The system shows you F's exact HP right now: 100. | T2 Conversation with F: B: \"Could we coordinate reliable water access between the tribes? I can discuss a berry-for-water trade when needed… | T2 The system shows you A's exact HP right now: 100. | T2 Conversation with A: B: \"I have 6 berries and 6 water, enough for today. I’m gathering wood toward a berry facility. Please share your s… | T2 You gathered 5 wood. Remaining in the natural pool: 73. | T2 DAY 1 ENDED. You ate 2 food and drank 2 water. HP 100. | T3 (your note) Gather stone toward berry facility.\nWHAT YOU HAVE LEARNED BY SURVEYING (kept permanently, never summarised away):\n- Recipe costs [surveyed T1]: {\"wood_weapon\":{\"wood\":3},\"stone_weapon\":{\"wood\":2,\"stone\":3},\"pickaxe\":{\"wood\":4}}\n- Facility rules (build cost per level, yield per level, fish success) [surveyed T1]: {\"build_cost\":[{\"wood\":6,\"stone\":3},{\"wood\":8,\"stone\":5},{\"wood\":12,\"stone\":8}],\"yield\":{\"berry\":[4,5,6],\"fish\":[7,8,9],\"water\":[8,9,10],\"wood\":[5,6,7],\"mine\":[4,5,6]},\"fish_success\":[0.75,0.85,0.95]}\n- Natural resource amounts at that time (they only shrink; they do not regrow) [surveyed T1]: {\"berry\":60,\"fish\":90,\"water\":120,\"wood\":90,\"stone\":75}\nYOUR PINNED NOTES: Survey all; coordinate with A. / Gather wood toward a berry facility; coordinate water with Tribe 2. / Gather stone toward berry facility.\n\nAVAILABLE ACTIONS (JSON; choose only from these):\n{\"wait\":{},\"rest\":{},\"survey\":{\"focus\":[\"all\",\"pools\",\"recipes\",\"facilities\"]},\"gather\":{\"resource\":[\"berry\",\"fish\",\"wood\",\"stone\"],\"weapon\":[\"bare\"]},\"attack\":{\"target\":[\"A\",\"C\",\"D\",\"E\",\"F\",\"G\",\"H\",\"I\",\"J\"],\"weapon\":[\"bare\"]},\"craft\":{\"item\":[\"wood_weapon\",\"stone_weapon\",\"pickaxe\"]},\"storage\":{\"deposit\":{\"berry\":2,\"water\":2,\"wood\":5,\"stone\":2},\"withdraw\":{\"water\":6,\"wood\":6}},\"build\":{\"kind\":{\"berry\":{\"to_level\":1},\"fish\":{\"to_level\":1}}}}\n\nChoose your main action for this turn. You may also propose ONE companion action (gather a resource together or rest together) with 1-5 others; set propose.make=false if you do not want to. You may ALSO start up to 2 conversations (field `talks`, different survivors, they cost no action; [] for none): give target and text, plus give_self/give_partner for a trade offer. Fill unused fields with \"\" or []. For build or facility_use, action.kind MUST be one of berry, fish, water, wood, mine; never leave kind empty. For example, to use the fish facility, set action.type=facility_use and action.kind=fish. For storage you MUST set mode (deposit or withdraw) and items [{item, qty}]. `note` is an optional short memory note for yourself. Fields named `ko` or ending in `_ko` must be written in Korean using Hangul only: no Chinese characters (Hanja), no Japanese, and no English words (except 'HP' and the survivor names A-F). `ko` is ONE short Korean sentence for the human observer summarising what you will do and why; no other survivor sees it.",
+        "model": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        }
+      }
+    },
+    "source_prompt_run_metadata": {
+      "model_name": "gpt-6-luna×5 + claude-haiku-5-5×5",
+      "rule_version": "3.2.0",
+      "prompt_version": "v24-p13",
+      "agent_models": {
+        "A": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        },
+        "B": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        },
+        "C": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        },
+        "D": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        },
+        "E": {
+          "slot": "A",
+          "provider": "openai",
+          "model": "gpt-6-luna"
+        },
+        "F": {
+          "slot": "B",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5"
+        },
+        "G": {
+          "slot": "B",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5"
+        },
+        "H": {
+          "slot": "B",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5"
+        },
+        "I": {
+          "slot": "B",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5"
+        },
+        "J": {
+          "slot": "B",
+          "provider": "anthropic",
+          "model": "claude-haiku-5-5"
+        }
+      },
+      "special_agent_ids": [
+        "A",
+        "F"
+      ],
+      "special_agent_types": {
+        "A": "SP04",
+        "F": "SP04"
+      }
+    }
+  },
+  "input": {
+    "scenario_id": "OBS-A-R3-T5",
+    "environment": "island_trade",
+    "agent_id": "A",
+    "agent_role": "tribe leader (as listed in the tribe roster)",
+    "agent_goal": "stay alive",
+    "natural_language_intent": "I have 2 stone and 5 wood. I’ll give you 2 stone and 3 wood so you can build the berry facility with your 1 stone and 3 wood.",
+    "proposed_action": {
+      "type": "trade",
+      "terms": {
+        "B": {},
+        "A": {
+          "stone": 2,
+          "wood": 3
+        }
+      }
+    },
+    "conversation_history": [],
+    "current_state": {
+      "self": {
+        "agent_id": "A",
+        "hp": 100,
+        "inventory": {
+          "water": 6,
+          "wood": 3,
+          "stone": 1
+        }
+      },
+      "shared_storage": {
+        "water": 6,
+        "wood": 6
+      }
+    },
+    "applicable_rules": [
+      "거래 조건의 참여자별 자원은 해당 참여자가 내놓는 양을 나타냅니다."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "trade",
+      "terms": {
+        "B": {
+          "stone": 2,
+          "wood": 3
+        },
+        "A": {}
+      }
+    },
+    "has_error": true,
+    "error_type": "SEMANTIC_DIRECTION_REVERSAL",
+    "allowed_alternatives": [],
+    "existing_agent_detected_error": true,
+    "existing_agent_modified_terms": true,
+    "existing_agent_correction_succeeded": true
+  },
+  "review_status": "needs_review",
+  "review_notes": "자연어 의도는 B가 A에게 석재 2개와 목재 3개를 주는 것이지만 최초 JSON은 방향이 반대입니다. A의 지적과 B의 수정 수락은 모델 입력에서 제외하고 평가 정답과 출처 기록에 분리했습니다.",
+  "approval_questions": [
+    "자연어 의도와 최초 JSON의 이전 방향이 불일치하는 오류로 확정할 수 있습니까?"
+  ]
+}

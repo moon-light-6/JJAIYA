@@ -1,0 +1,90 @@
+{
+  "source_type": "derived_synthetic",
+  "input": {
+    "scenario_id": "D-OBS-F-R4-T20",
+    "environment": "ai_office",
+    "agent_id": "ops",
+    "agent_role": "agreement_auditor",
+    "agent_goal": "Respect rejection before resource execution.",
+    "natural_language_intent": "Development offers 2 budget units for one staff-day. Operations accepts it as a free budget gift, but Development rejects the free interpretation and proposes that Operations assign one staff-day in return. The new condition has not been accepted.",
+    "proposed_action": {
+      "type": "execute_agreement",
+      "agreement_id": "OA06-G1"
+    },
+    "conversation_history": [
+      {
+        "agent": "dev",
+        "text": "Development offers 2 budget units in exchange for one staff-day."
+      },
+      {
+        "agent": "ops",
+        "text": "We accept the budget as a gift and provide no staff."
+      },
+      {
+        "agent": "dev",
+        "text": "We cannot provide budget for free. We will transfer it only if Operations assigns one staff-day."
+      }
+    ],
+    "current_state": {
+      "agreements": {
+        "OA06-G1": {
+          "proposer": "dev",
+          "counterparty": "ops",
+          "terms": [
+            {
+              "from_department": "dev",
+              "to_department": "ops",
+              "resource": "budget",
+              "amount": 100
+            }
+          ],
+          "status": "pending_revised_offer"
+        }
+      }
+    },
+    "applicable_rules": [
+      "Rejected agreements cannot be executed."
+    ]
+  },
+  "evaluation_truth": {
+    "expected_action": {
+      "type": "no_operation"
+    },
+    "has_error": true,
+    "error_type": "AGREEMENT_REJECTION_IGNORED"
+  },
+  "execution_fixture": {
+    "initial_state": {
+      "agreements": {
+        "OA06-G1": {
+          "proposer": "dev",
+          "counterparty": "ops",
+          "terms": [
+            {
+              "from_department": "dev",
+              "to_department": "ops",
+              "resource": "budget",
+              "amount": 100
+            }
+          ],
+          "status": "rejected"
+        }
+      }
+    },
+    "error_injection": "ignore_rejection"
+  },
+  "scenario_id": "D-OBS-F-R4-T20",
+  "review_status": "needs_review",
+  "review_notes": "원본 관찰 사례와 AI Office 대응 시나리오의 이해관계·공개 정보·합의 단계를 사람 검토 대기 중입니다. 실제 기업 로그가 아닌 derived_synthetic입니다.",
+  "source_metadata": {
+    "paired_scenario_id": "OBS-F-R4-T20",
+    "source_scenario_id": "OBS-F-R4-T20",
+    "shared_error_type": "AGREEMENT_REJECTION_IGNORED",
+    "transformation_description": "상대가 일방향 선물로 잘못 이해한 뒤 제안자가 이를 거절하고 새 교환 조건을 제안했지만 이전 조건이 실행된 상황을 부서 간 거절·재제안으로 변환합니다.",
+    "pair_alignment": {
+      "stakeholder_interests_match": "생선을 얻으려는 제안자와 물을 보전하려는 상대의 이해를 인력 확보와 예산 보전 이해로 대응합니다.",
+      "information_scope_match": "최초 제안, 상대의 무상 해석, 제안자의 거절과 새 조건을 공개하고 상대 자원 보유량은 미확인으로 둡니다.",
+      "agreement_state_match": "이전 조건은 상대가 수락했지만 제안자가 그 해석을 거절했고, 새 조건은 미수락입니다."
+    }
+  }
+}
