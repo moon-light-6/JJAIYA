@@ -36,6 +36,10 @@ def override_reducer(current: list | None, new: Any) -> list:
 # 내용물 (Pydantic)
 # ─────────────────────────────────────────────
 
+# report_template.yaml의 하위 주제 id (brief.load_template에서 일치 검사)
+SubtopicId = Literal["profitability", "stability", "cashflow", "risk"]
+
+
 class ClarifyResult(BaseModel):
     """clarify 노드 출력. 1차 구현은 LLM 질문 대신 검증·정규화."""
 
@@ -46,6 +50,10 @@ class ClarifyResult(BaseModel):
     years: list[int] = Field(default_factory=list, description="분석 대상 사업연도")
     scope: Literal["consolidated", "separate"] = "consolidated"
     focus: list[str] = Field(default_factory=list, description="사용자가 특히 요청한 관심 영역")
+    subtopic_ids: list[SubtopicId] = Field(
+        default_factory=list,
+        description="조사할 하위 주제만 한정할 때의 id. 비어 있으면 템플릿 전체를 조사한다",
+    )
     notes:list[str]=Field(default_factory=list, description='진행은 하지만 알려야 할 사항. 예: 일부 연도 자료 없음')
 
 class SubTopic(BaseModel):

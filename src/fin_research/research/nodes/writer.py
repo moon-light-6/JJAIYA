@@ -12,10 +12,11 @@ from langgraph.types import Command
 from fin_research.llm.budget import BudgetExceeded
 from fin_research.llm.client import message_text
 from fin_research.llm.router import get_llm_for_role
+from fin_research.companies import load_companies
 from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.outline import CONCLUSION_TITLE, SUMMARY_TITLE
 from fin_research.research.nodes.supervisor import latest_by_subtopic
-from fin_research.research.state import Finding, OutlineSection, ResearchState
+from fin_research.research.state import Brief, Finding, OutlineSection, ResearchState
 from fin_research.research.text_checks import citations_in, numbers_in
 
 
@@ -67,6 +68,49 @@ def conclusion_fallback(done_titles: list[str], missing_titles: list[str]) -> st
     if missing_titles:
         text += f" {', '.join(missing_titles)} 항목은 확인하지 못했습니다."
     return text
+
+# 분석 범위 (LLM 없음)
+
+SCOPE_TITLE = "분석 범위"
+SCOPE_LABEL = {"consolidated": "연결", "separate": "별도"}
+
+
+def _report_numbers(brief: Brief, findings: list[Finding]) -> list[tuple[int | None, str]]:
+    """(사업연도, 접수번호). 실제 조사에 쓴 출처를 먼저, 없으면 companies.yaml의 수집 설정."""
+    used = list(dict.fromkeys(s.rcept_no for f in findings for s in f.sources if s.rcept_no))
+    if used:
+        return [(None, no) for no in used]
+    company = next((c for c in load_companies() if c.get("corp_code") == brief.corp_code), None)
+    reports = (company or {}).get("reports") or {}
+    return [(year, (reports.get(str(year)) or {}).get("rcept_no")) for year in brief.years
+            if (reports.get(str(year)) or {}).get("rcept_no")]
+
+
+def scope_section(brief: Brief, request: str | None, findings: list[Finding]) -> str:
+    """보고서 맨 앞 '분석 범위': 이미 확정된 조건만 코드가 그대로 적는다."""
+    company = f"{brief.company} (DART 고유번호 {brief.corp_code})" if brief.corp_code else brief.company
+    lines = [
+        f"- 대상 기업: {company}",
+        f"- 사업연도: {', '.join(f'{y}년' for y in brief.years)}",
+        f"- 재무제표 기준: {SCOPE_LABEL.get(brief.scope, brief.scope)}",
+    ]
+    request_text = " ".join((request or "").split())  # 줄바꿈을 없애 목록 모양을 유지
+    if request_text:
+        lines.append(f"- 사용자 요청: {request_text}")
+    if brief.focus:
+        lines.append(f"- 관심 영역: {', '.join(brief.focus)}")
+    lines.append(f"- 조사 항목: {', '.join(s.title for s in brief.subtopics)}")
+    sources = [f"DART {year}년 사업보고서 (접수번호 {no})" if year else f"DART 사업보고서 (접수번호 {no})"
+               for year, no in _report_numbers(brief, findings)]
+    if any(s.db_items or s.db_ratios for s in brief.subtopics):
+        sources.append("DART 재무제표 계정")
+    if sources:
+        lines.append(f"- 원본 자료: {', '.join(sources)}")
+    if brief.notes:
+        lines.append("- 범위 한계:")
+        lines += [f"  - {note}" for note in dict.fromkeys(brief.notes)]
+    return "\n".join(lines)
+
 
 # LLM 호출
 
@@ -165,7 +209,8 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
             warnings.append(warning)
 
     # ③ 조립: outline 순서대로
-    lines = [f"# {brief.company} 재무 분석 보고서 ({years})"]
+    lines = [f"# {brief.company} 재무 분석 보고서 ({years})", "", f"## {SCOPE_TITLE}", "",
+             scope_section(brief, state.get("request"), list(latest.values()))]
     for section in outline.sections:
         lines += ["", f"## {section.title}", "", written[section.title]]
     update: dict = {"report": "\n".join(lines) + "\n", "step": "writer"}

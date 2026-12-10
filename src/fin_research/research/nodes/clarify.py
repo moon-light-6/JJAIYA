@@ -19,7 +19,7 @@ from fin_research.companies import available_years, find_companies, supported_na
 from fin_research.llm.output_parser import OutputParseError, ainvoke_structured
 from fin_research.llm.router import get_llm_for_role
 from fin_research.research.nodes.common import get_budget, load_prompt
-from fin_research.research.state import ClarifyResult, ResearchState
+from fin_research.research.state import ClarifyResult, ResearchState, SubtopicId
 
 MAX_LISTED = 8  # 질문에 보여줄 기업 이름 수
 
@@ -41,6 +41,11 @@ class ClarifyExtraction(BaseModel):
     )
     scopes: list[Literal["consolidated", "separate"]] = Field(
         default_factory=list, description="요청한 연결/별도 기준. 미지정은 빈 목록, 둘 다 요구하면 두 기준"
+    )
+    only_subtopics: list[SubtopicId] = Field(
+        default_factory=list,
+        description="사용자가 '~만'처럼 조사 범위를 명시적으로 한정했을 때만 해당 하위 주제 id. "
+                    "'중점으로'·'위주로'는 한정이 아니므로 빈 목록",
     )
 
 
@@ -130,6 +135,7 @@ def validate_request(extraction: ClarifyExtraction) -> ClarifyResult:
         years=years,
         scope=scope,
         focus=extraction.focus,
+        subtopic_ids=list(dict.fromkeys(extraction.only_subtopics)),
         notes=notes,
     )
 
