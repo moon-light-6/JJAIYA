@@ -7,6 +7,7 @@ from collections import Counter
 
 from .state import ALL_KINDS, FOOD_KINDS, WEAPONS
 from .llm_backends import PolicyError
+from .organization_engine import ReportExchange
 
 VERSION = 'hierarchy-v7'
 DEPARTMENTS = ('berry', 'fish', 'water', 'materials')
@@ -287,12 +288,13 @@ class Hierarchy:
         if eng.world.turn == 1 and self.settings.get('initial_chiefs'):
             eng.emit('chief_appointments', appointments=dict(self.chiefs), source='researcher')
         if eng.world.turn > 1:
-            for a in eng.world.alive_agents():
-                if a.id==self.leader or a.id in self.chiefs.values(): continue
-                self.reports[a.id] = self.ask(a.id,'worker_report',{'department':self.departments.get(a.id)})
-            for dept,aid in self.chiefs.items():
-                messages = {i:r for i,r in self.reports.items() if self.departments.get(i)==dept}
-                self.reports[aid] = self.ask(aid,'chief_report',{'department':dept,'worker_reports':messages})
+            exchange = ReportExchange(self.chiefs,
+                {a.id: self.departments[a.id] for a in eng.world.alive_agents()
+                 if a.id in self.departments}, self.leader)
+            self.reports = exchange.collect_sync(
+                lambda aid, dept: self.ask(aid, 'worker_report', {'department': dept}),
+                lambda aid, dept, reports: self.ask(aid, 'chief_report',
+                    {'department': dept, 'worker_reports': reports}))
         payload = {'reports':{i:self.reports[i] for i in self.chiefs.values() if i in self.reports},
                    'first_turn':not self.appointed,'departments':list(DEPARTMENTS)}
         if self.settings.get('initial_chiefs'):

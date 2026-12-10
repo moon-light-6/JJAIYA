@@ -9,6 +9,8 @@ dependencies = [
     "langchain-community>=0.4.2",
     "python-dotenv>=1.2.4",
     "langchain-openai>=1.8.0",
+    "langchain-anthropic>=1.9.0",
+    "langchain-google-genai>=4.6.0",
     "langgraph>=1.2.22",
     "pydantic>=2.14.3",
     "pyyaml>=6.0.3",
@@ -28,4 +30,5 @@ jjaiya-office = "sai_research_office.cli:main"
 
 # src/ 레이아웃: 기존 재무 도구와 통합 Office 패키지를 함께 설치한다.
 [tool.setuptools.packages.find]
-where = ["src"]
+where = ["src", "."]
+include = ["fin_research*", "sai_research_office*", "ai_world", "ai_world.aiworld24*"]

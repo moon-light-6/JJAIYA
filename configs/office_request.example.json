@@ -9,7 +9,10 @@
   "loop_rounds": 3,
   "questions_per_topic": 2,
   "max_department_actions": 80,
-  "max_llm_calls": 100,
+  "max_llm_calls": 200,
+  "agent_models": {},
+  "agent_guard_enabled": true,
+  "meeting_followups": 4,
   "max_total_tokens": 500000,
   "max_execution_seconds": 1800
 }

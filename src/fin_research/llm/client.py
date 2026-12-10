@@ -163,7 +163,9 @@ def structured(model, schema):
     - Anthropic: 도구 호출 방식(function_calling)이 모델 전반에서 안정적이다
     - Google Gemini: json_schema (strict 옵션 없음)
     """
-    cls = type(model).__name__
+    from fin_research.llm.agent_scope import ScopedModel
+    underlying = model.base_model if isinstance(model, ScopedModel) else model
+    cls = type(underlying).__name__
     if cls == "ChatAnthropic":
         return model.with_structured_output(schema, method="function_calling")
     if cls == "ChatGoogleGenerativeAI":

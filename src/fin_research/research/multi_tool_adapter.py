@@ -274,7 +274,13 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
         if not previous and (subtopic.db_items or subtopic.db_ratios):
             records.insert(0, QuestionFinding(question=f"{brief.company} {context.year}년 {context.scope} 템플릿 숫자 조회",
                                               task_kind="numeric"))
-        pending = [i for i, r in enumerate(records) if r.status != "draft" and r.retryable]
+        task_kind = inp.get("task_kind")  # Office만 숫자·문서 담당을 분리하며 기존 호출은 전체 실행한다.
+        if task_kind == "numeric" and inp.get("force_numeric"):
+            for record in records:
+                if record.task_kind == "numeric":
+                    record.status, record.retryable = "partial", True
+        pending = [i for i, r in enumerate(records) if r.status != "draft" and r.retryable
+                   and (not task_kind or (r.task_kind == "numeric") == (task_kind == "numeric"))]
         numeric = [i for i in pending if records[i].task_kind == "numeric"]
         questions = [i for i in pending if records[i].task_kind != "numeric"]
         # 앞선 미완료 질문의 재시도 때문에 감사의견 등 미실행 질문이 계속 밀리지 않게 한다.

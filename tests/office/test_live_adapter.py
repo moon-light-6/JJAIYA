@@ -31,7 +31,7 @@ def test_real_planner_only_uses_brief_not_researcher(monkeypatch):
     async def check():
         backend, run = LiveBackend(), state()
         async with backend.session(run, lambda *a, **k: None):
-            plans = await backend.plan(run)
+            plans = await backend._plan_tools(run)
             assert backend.data == {}  # 계획 생성에는 DART·Chroma 준비가 필요 없다.
             assert len(plans[run.request.targets[0].key]['subtopics']) == 4
         assert calls[0][0]['clarify'].scope == 'consolidated'
@@ -63,9 +63,9 @@ def test_real_collection_passes_previous_finding_and_same_session(monkeypatch):
         backend.prepare = prepare
         async with backend.session(run, lambda *a, **k: None):
             run.research_round = 1
-            await backend.collect(run, {target.key: ['profitability']})
+            await backend._collect_tools(run, {target.key: ['profitability']})
             run.research_round = 2
-            await backend.collect(run, {target.key: ['profitability']})
+            await backend._collect_tools(run, {target.key: ['profitability']})
         assert calls[1][0]['previous_finding'].question_results[0].search_memory['queries'] == ['이전 검색어']
         assert calls[1][0]['subtopic'].questions == ['변경된 검색 질문']
         assert calls[0][1]['configurable']['research_session_id'] == calls[1][1]['configurable']['research_session_id']
@@ -94,9 +94,9 @@ def test_real_verifier_uses_existing_graph_and_checks_target(monkeypatch, wrong_
             backend.prepare = prepare
             if wrong_receipt:
                 with pytest.raises(ValueError, match='승인 범위'):
-                    await backend.verify(run, final=False)
+                    await backend._verify_numbers(run, final=False)
             else:
-                result = await backend.verify(run, final=False)
+                result = await backend._verify_numbers(run, final=False)
                 assert result.issues[0].code == 'semantic_review_required'
         assert calls[0][1]['configurable']['claim_model_key'] == 'small'
         assert calls[0][1]['configurable']['budget'] is backend.budget
@@ -108,6 +108,7 @@ def test_writer_receives_verification_limitations(monkeypatch):
     from fin_research.research.nodes import writer
     received = []
     async def fake(inp, config):
+        assert inp['request'] == '매출 변화 원인을 확인해줘.'
         received.extend(inp['findings'])
         return Command(update={'report': '# 합성 보고서'}, goto='__end__')
     monkeypatch.setattr(writer, 'writer_node', fake)
@@ -121,7 +122,7 @@ def test_writer_receives_verification_limitations(monkeypatch):
             item.update(source_format='xml', source_xpath='/SYNTHETIC[1]/P[1]')
         run.verification = Verification(issues=[Issue(code='test', detail='원인 해석 미검증')])
         async with backend.session(run, lambda *a, **k: None):
-            reports = await backend.write(run)
+            reports = await backend._write_tools(run)
         assert reports[run.request.targets[0].key] == '# 합성 보고서'
         assert '원인 해석 미검증' in received[0].limitations
     asyncio.run(check())

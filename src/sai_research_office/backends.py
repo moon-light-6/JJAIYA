@@ -9,13 +9,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 
 from .models import Issue, OfficeRun, Target, Verification
+from . import departments
 
 
-def clarified(target: Target, request: str):
+def clarified(target: Target, request: str, subtopic_ids=None):
     """승인 화면의 명시적인 조건으로 기존 Research 입력을 만든다."""
     from fin_research.research.state import ClarifyResult
     return ClarifyResult(need_clarification=False, company=target.company, corp_code=target.corp_code,
-                         years=[target.fiscal_year], scope=target.scope, focus=[request])
+                         years=[target.fiscal_year], scope=target.scope, focus=[request], subtopic_ids=subtopic_ids or [])
 
 
 def resolved(target: Target):
@@ -45,15 +46,46 @@ class MockBackend:
     @asynccontextmanager
     async def session(self, run: OfficeRun, emit):
         """모의 실행은 네트워크·API 키·실제 데이터 저장소에 접근하지 않는다."""
+        self.emit = emit
+        departments.runtime_for(self, run)
         yield self
 
     async def plan(self, run: OfficeRun) -> dict[str, dict]:
+        """모의 실행도 실제 조직 엔진의 회의·부서별 업무 경로를 따른다."""
+        return await departments.planning(self, run)
+
+    async def collect(self, run, selected):
+        """승인된 합성 과제를 C는 숫자, D는 문서 담당으로 수행한다."""
+        return await departments.collecting(self, run, selected)
+
+    async def verify(self, run, *, final):
+        """모의 응답으로 E의 업무 전달을 검증한다."""
+        return await departments.verifying(self, run, final)
+
+    async def write(self, run):
+        """모의 응답으로 F의 업무 전달을 검증한다."""
+        return await departments.writing(self, run)
+
+    async def meeting(self, run, stage):
+        """실제와 같은 회의 엔진에서 모의 발언을 생성한다."""
+        return await departments.meeting(self, run, stage)
+
+    async def _select_scope_tools(self, run):
+        """모의 실행은 명시적인 '~만' 예문만 합성 규칙으로 처리한다. 실제 모델 이해도 평가는 아니다."""
+        text = re.sub(r'\s+', '', run.request.request)
+        if '만' not in text:
+            return []
+        names = {'profitability': ('수익성', '매출', '이익'), 'stability': ('재무안정성', '재무건전성', '부채', '유동성'),
+                 'cashflow': ('현금흐름',), 'risk': ('리스크', '위험', '감사의견')}
+        return [key for key, words in names.items() if any(word in text.split('만', 1)[0] for word in words)]
+
+    async def _plan_tools(self, run: OfficeRun) -> dict[str, dict]:
         """기존 템플릿 조립기를 재사용해 승인 가능한 조사 계획을 만든다."""
         from fin_research.research.nodes.brief import build_brief, load_template
-        return {t.key: build_brief(None, clarified(t, run.request.request), load_template()).model_dump(mode="json")
+        return {t.key: build_brief(None, clarified(t, run.request.request, getattr(self, 'planning_material', {}).get('only_subtopics')), load_template()).model_dump(mode="json")
                 for t in run.request.targets}
 
-    async def collect(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
+    async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """일부 과제를 재수집할 때도 나머지 결과와 근거 ID는 유지한다."""
         from fin_research.research.state import EvidenceRef, Finding
         for target in run.request.targets:
@@ -73,19 +105,19 @@ class MockBackend:
             run.findings[target.key] = list(old.values())
             run.evidences[target.key] = list(evidence.values())
 
-    async def verify(self, run: OfficeRun, *, final: bool) -> Verification:
+    async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """실제 정확도를 주장하지 않고 모의 검증임을 명시한다."""
         return Verification(details={"mode": "mock", "stage": "report" if final else "collection",
                                      "note": "합성 흐름 검증이며 실제 수치·모델 성능 평가가 아님"})
 
-    async def write(self, run: OfficeRun) -> dict[str, str]:
+    async def _write_tools(self, run: OfficeRun) -> dict[str, str]:
         """승인 전 산출물은 모의 표시와 근거를 포함한 초안으로 만든다."""
         return {t.key: f"# {t.company} 분석 보고서\n\n> MOCK: 실제 기업 분석이 아닌 합성 흐름 시연입니다.\n\n"
                 + "\n\n".join(f"## {f['subtopic_id']}\n\n{f['summary']}" for f in run.findings.get(t.key, []))
                 for t in run.request.targets}
 
 
-class LiveBackend:
+class LiveBackend(MockBackend):
     """승인된 계획만 실제 SQL·검색 루프·검증 그래프·작성 노드로 전달한다."""
     def __init__(self):
         self.usage = {}
@@ -97,14 +129,17 @@ class LiveBackend:
     @asynccontextmanager
     async def session(self, run: OfficeRun, emit):
         """부서들이 동일한 예산과 준비 자료를 공유하고 모든 종료 경로에서 임시 색인을 닫는다."""
-        from fin_research.llm.budget import Budget
+        from .agents import OfficeBudget
         remaining = max(0.01, run.request.max_execution_seconds - run.usage['execution_seconds'])
-        self.budget = Budget(max_llm_calls=run.request.max_llm_calls,
+        self.budget = OfficeBudget(max_llm_calls=run.request.max_llm_calls,
                              max_total_tokens=run.request.max_total_tokens, max_seconds=remaining)
         self.budget.calls = run.usage['calls']
         self.budget.input_tokens = run.usage['input_tokens']
         self.budget.output_tokens = run.usage['output_tokens']
+        from copy import deepcopy
+        self.budget.by_role.update(deepcopy(run.usage.get('by_role', {})))
         self.emit = emit
+        departments.runtime_for(self, run)
         async with AsyncExitStack() as stack:
             self.stack = stack
             self.root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='sai_office_')))
@@ -113,14 +148,26 @@ class LiveBackend:
             finally:
                 self.usage = self.budget.summary()
 
-    async def plan(self, run: OfficeRun) -> dict[str, dict]:
+    async def _select_scope_tools(self, run):
+        """기존 Clarify 추출기로 한정한 조사 항목만 읽고 기업·연도·기준은 사람 입력을 유지한다."""
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from fin_research.llm.router import get_llm_for_role
+        from fin_research.llm.output_parser import ainvoke_structured
+        from fin_research.research.nodes.common import load_prompt
+        from fin_research.research.nodes.clarify import ClarifyExtraction
+        extraction = await ainvoke_structured(get_llm_for_role('clarify', budget=self.budget),
+            [SystemMessage(load_prompt('clarify')), HumanMessage(run.request.request)], ClarifyExtraction)
+        return list(dict.fromkeys(extraction.only_subtopics))
+
+    async def _plan_tools(self, run: OfficeRun) -> dict[str, dict]:
         """기존 Brief 노드로 계획만 생성하고 승인 전에는 goto 조사 명령을 실행하지 않는다."""
         from fin_research.research.graph import run_config
         from fin_research.research.nodes.brief import brief_node
         plans = {}
         for target in run.request.targets:
-            result = await brief_node({'clarify': clarified(target, run.request.request + '\n' + '\n'.join(run.feedback))},
-                                      run_config(self.budget))
+            # 구성원 회의와 보완 의견은 B의 역할 문맥으로 전달한다. 보고서의 관심 영역에는 원래 요청만 남긴다.
+            result = await brief_node({'clarify': clarified(target, run.request.request,
+                getattr(self, 'planning_material', {}).get('only_subtopics'))}, run_config(self.budget))
             plans[target.key] = result.update['brief'].model_dump(mode='json')
         return plans
 
@@ -158,7 +205,7 @@ class LiveBackend:
         return run_config(self.budget, self.registries[target.key], research_rcept_no=target.rcept_no,
                           research_session_id=f'{run.run_id}:{run.revision}:{target.key}')
 
-    async def collect(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
+    async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """상위 조직의 업무를 기존 다중 도구 Researcher에 전달하고 이전 검색 이력을 보존한다."""
         from fin_research.companies import use_run_companies
         from fin_research.research.nodes.researcher import make_loop_researcher
@@ -174,7 +221,7 @@ class LiveBackend:
                     search_tools=data.search_tools, account_tool=data.account_tool, source_format='xml',
                     xml_version=data.xml_version, questions_per_subtopic=run.request.questions_per_topic,
                     loop_rounds=run.request.loop_rounds,
-                    progress=lambda message: self.emit('tool_progress', target_key=target.key, message=str(message)))
+                    progress=lambda message, key=target.key: self.emit('tool_progress', target_key=key, message=str(message)))
             researcher = self.researchers[target.key]
             brief = Brief.model_validate(run.plans[target.key])
             old = {f['subtopic_id']: Finding.model_validate(f) for f in run.findings.get(target.key, [])}
@@ -190,17 +237,20 @@ class LiveBackend:
                     if run.feedback:
                         topic = topic.model_copy(update={'questions': [q + ' 추가 검토: ' + run.feedback[-1]
                                                                       for q in topic.questions]})
-                    self.emit('tool_task_started', actor='H' if brief.subtopics.index(next(t for t in brief.subtopics if t.id == topic.id)) % 2 == 0 else 'I',
+                    from fin_research.llm.agent_scope import CURRENT_AGENT
+                    actor = CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None
+                    self.emit('tool_task_started', actor=actor,
                               target_key=target.key, subtopic_id=topic.id)
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
-                                            'previous_finding': previous}, config)
+                                            'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
+                                            'force_numeric': bool(run.guard_retries.get(f'r{run.revision}:collection'))}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
                     self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
             run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
             run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
 
-    async def verify(self, run: OfficeRun, *, final: bool) -> Verification:
+    async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """수집 자료와 작성 후 초안을 기존 주장 추출·DB 비교 그래프로 각각 검사한다."""
         from fin_research.companies import use_run_companies
         from fin_research.api.research_service import report_pages, to_plain, unchecked_metrics
@@ -241,7 +291,7 @@ class LiveBackend:
             detail='수치·근거 연결 검사는 수행했지만, 원인 해석과 문장이 근거에 의해 충분히 뒷받침되는지는 사람의 검토가 필요합니다.'))
         return result
 
-    async def write(self, run: OfficeRun) -> dict[str, str]:
+    async def _write_tools(self, run: OfficeRun) -> dict[str, str]:
         """검증 결과와 한계를 입력에 포함해 기존 목차·작성 노드를 호출한다."""
         from fin_research.research.nodes.outline import build_outline
         from fin_research.research.nodes.writer import writer_node
@@ -253,9 +303,11 @@ class LiveBackend:
                      if not i.target_key or i.target_key == target.key]
             if notes:
                 findings = [f.model_copy(update={'limitations': list(dict.fromkeys(f.limitations + notes))}) for f in findings]
-            state = {'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
+            state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
             state['outline'] = build_outline(state)
-            result = await writer_node(state, self.config(run, target))
+            from fin_research.companies import use_run_companies
+            with use_run_companies([resolved(target).company_config]):
+                result = await writer_node(state, self.config(run, target))
             reports[target.key] = result.update['report']
         return reports
 

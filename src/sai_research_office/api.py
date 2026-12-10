@@ -6,7 +6,7 @@ from pathlib import Path
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, Response
 
-from .models import Decision, OfficeRequest
+from .models import Decision, HumanContribution, OfficeRequest
 from .organization import ROOT
 from .service import OfficeService
 from .store import Conflict, RunStore
@@ -52,9 +52,11 @@ def create_app(root: str | Path | None = None, *, allow_live: bool = False, serv
         return service.store.list_runs()
 
     @app.post('/api/office/runs', status_code=201)
-    async def create(body: OfficeRequest):
-        """계획까지만 생성하고 조사 실행 전 승인 대기로 멈춘다."""
-        return await service.create(body)
+    async def create(body: OfficeRequest, background: BackgroundTasks):
+        """ID를 즉시 반환하고 첫 5명 회의도 진행 중 폴링할 수 있게 한다."""
+        run = service.register_request(body)
+        background.add_task(service.prepare_plan, run.run_id)
+        return run
 
     @app.get('/api/office/runs/{run_id}')
     def get(run_id: str):
@@ -70,6 +72,11 @@ def create_app(root: str | Path | None = None, *, allow_live: bool = False, serv
     def decide(run_id: str, stage: str, body: Decision):
         """사람이 제출한 계획·최종 승인 또는 반려를 처리한다."""
         return service.decide(run_id, stage, body)
+
+    @app.post('/api/office/runs/{run_id}/messages')
+    async def human_message(run_id: str, body: HumanContribution):
+        """사람 총괄의 질의에 지정된 AI가 답하되 승인 상태는 자동 변경하지 않는다."""
+        return await service.human_message(run_id, body)
 
     @app.post('/api/office/runs/{run_id}/advance', status_code=202)
     def advance(run_id: str, background: BackgroundTasks):

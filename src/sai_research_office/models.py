@@ -41,9 +41,19 @@ class OfficeRequest(Contract):
     loop_rounds: int = Field(default=3, ge=1, le=5)
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
-    max_llm_calls: int = Field(default=100, ge=1, le=1000)
+    max_llm_calls: int = Field(default=200, ge=1, le=1000)
     max_total_tokens: int = Field(default=500000, ge=1, le=10000000)
     max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
+    agent_models: dict[str, str] = Field(default_factory=dict)
+    agent_guard_enabled: bool = True
+    meeting_followups: int = Field(default=4, ge=0, le=12)
+
+    @model_validator(mode="after")
+    def valid_agents(self):
+        """사람 A의 모델 대행을 금지한다. 기존 G~M은 저장 기록 조회에만 허용하고 새 실행 등록 시 거부한다."""
+        if set(self.agent_models) - set('BCDEFGHIJKLM'):
+            raise ValueError('A는 사람 총괄이며 모델을 배정할 수 없습니다. 새 실행은 B~F만 사용합니다.')
+        return self
 
     @model_validator(mode="after")
     def unique_targets(self):
@@ -60,6 +70,14 @@ class Decision(Contract):
     approve: bool
     comment: str = Field(default="", max_length=4000)
     acknowledge_partial: bool = False
+
+
+class HumanContribution(Contract):
+    """승인 대기 중 사람이 특정 AI에게 질문·보완 의견을 전달한다."""
+    message_id: str = Field(default_factory=lambda: uuid4().hex, min_length=1, max_length=100)
+    actor: str = Field(min_length=1, max_length=100)
+    recipient: Literal['B', 'C', 'D', 'E', 'F']
+    text: str = Field(min_length=1, max_length=4000)
 
 
 class Issue(Contract):
@@ -84,12 +102,19 @@ class OfficeRun(Contract):
     request: OfficeRequest
     status: Literal["planning", "awaiting_plan_approval", "ready", "researching", "verifying",
                     "writing", "awaiting_final_approval", "needs_revision", "completed",
-                    "budget_exhausted", "failed"] = "planning"
+                    "budget_exhausted", "guard_failed", "failed"] = "planning"
     created_at: str = Field(default_factory=now)
     updated_at: str = Field(default_factory=now)
     revision: int = 1
     research_round: int = 0
     organization: dict[str, Any] = Field(default_factory=dict)
+    agent_states: dict[str, dict] = Field(default_factory=dict)
+    meetings: list[dict] = Field(default_factory=list)
+    agent_reviews: list[dict] = Field(default_factory=list)
+    department_reports: list[dict] = Field(default_factory=list)
+    human_messages: dict[str, dict] = Field(default_factory=dict)
+    guard_history: list[dict] = Field(default_factory=list)
+    guard_retries: dict[str, int] = Field(default_factory=dict)
     plans: dict[str, dict] = Field(default_factory=dict)
     findings: dict[str, list[dict]] = Field(default_factory=dict)
     evidences: dict[str, list[dict]] = Field(default_factory=dict)

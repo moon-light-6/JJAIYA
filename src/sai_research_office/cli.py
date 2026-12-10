@@ -6,7 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
-from .models import Decision, OfficeRequest
+from .models import Decision, HumanContribution, OfficeRequest
 from .organization import ROOT
 from .service import OfficeService
 from .store import RunStore
@@ -14,7 +14,7 @@ from .store import RunStore
 
 def parser():
     """팀원 경로에 의존하지 않는 상대 경로 기반 명령을 정의한다."""
-    p = argparse.ArgumentParser(description='SAI Research Office: 사람 총괄과 네 AI 부서')
+    p = argparse.ArgumentParser(description='SAI Research Office: 사람 총괄과 다섯 AI · 단계별 Agent Guard')
     p.add_argument('--store', type=Path, default=ROOT / 'data/office', help='상태·이벤트·보고서 저장 폴더')
     sub = p.add_subparsers(dest='command', required=True)
     serve = sub.add_parser('serve', help='관찰·승인 화면 실행')
@@ -30,6 +30,12 @@ def parser():
     show = sub.add_parser('show', help='저장된 실행과 이벤트 조회')
     show.add_argument('run_id')
     show.add_argument('--events', action='store_true')
+    message = sub.add_parser('message', help='사람 총괄이 특정 AI에게 질문하고 답변 받기')
+    message.add_argument('run_id')
+    message.add_argument('--actor', required=True)
+    message.add_argument('--to', choices=list('BCDEF'), required=True)
+    message.add_argument('--text', required=True)
+    message.add_argument('--allow-api-calls', action='store_true')
     for name in ('approve', 'reject'):
         cmd = sub.add_parser(name, help='사람의 계획 또는 최종 결정 기록')
         cmd.add_argument('run_id')
@@ -46,6 +52,7 @@ def summary(run):
     """사용자가 다음 승인 단계와 실행 ID를 알 수 있게 출력한다."""
     print(json.dumps({'run_id': run.run_id, 'mode': run.request.mode, 'status': run.status,
                       'research_round': run.research_round, 'usage': run.usage,
+                      'ai_agents': len(run.agent_states), 'meetings': len(run.meetings),
                       'verification': run.verification.model_dump() if run.verification else None,
                       'error': run.error}, ensure_ascii=False, indent=2))
 
@@ -63,6 +70,9 @@ async def perform(args):
     elif args.command == 'show':
         value = service.store.events(args.run_id) if args.events else service.store.get(args.run_id).model_dump(mode='json')
         print(json.dumps(value, ensure_ascii=False, indent=2))
+    elif args.command == 'message':
+        summary(await service.human_message(args.run_id, HumanContribution(
+            actor=args.actor, recipient=args.to, text=args.text)))
     elif args.command in ('approve', 'reject'):
         summary(service.decide(args.run_id, args.stage, Decision(actor=args.actor, approve=args.command == 'approve',
                                 comment=args.comment, acknowledge_partial=args.acknowledge_partial)))

@@ -7,8 +7,9 @@ import time
 from collections.abc import Callable
 
 from .backends import make_backend
-from .models import Decision, Issue, OfficeRequest, OfficeRun, Verification, now
-from .organization import DEPARTMENTS, organization
+from .models import Decision, HumanContribution, Issue, OfficeRequest, OfficeRun, Verification, now
+from .organization import AGENT_IDS, DEPARTMENTS, organization
+from .guard import GuardRejected
 from .store import Conflict, RunStore
 
 
@@ -75,9 +76,22 @@ class OfficeService:
         """실제 API 사용은 서버·CLI 실행 시 별도로 켠 경우에만 허용한다."""
         self.store, self.backend_factory, self.allow_live = store, backend_factory, allow_live
 
+    def require_current_organization(self, run):
+        """기존 12명 실행은 보존·조회하고 새 다섯 역할로 재해석하여 실행하지 않는다."""
+        if run.organization.get('version') != 'five_ai_v5':
+            raise Conflict('기존 12명 조직 실행은 조회만 가능합니다. 다섯 AI로 새 실행을 생성하세요.')
+
     def emit(self, run: OfficeRun, kind: str, **payload):
         """각 이벤트에 수정 회차를 연결해 승인 후 재작업을 구분한다."""
         self.store.event(run.run_id, kind, revision=run.revision, **payload)
+        if payload.get('usage_snapshot'):
+            for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens', 'by_role'):
+                if key in payload['usage_snapshot']:
+                    run.usage[key] = payload['usage_snapshot'][key]
+        if kind in ('agent_message', 'agent_model_output', 'agent_task_completed',
+                    'agent_task_started', 'agent_task_failed', 'meeting_completed',
+                    'agent_turn_started', 'agent_turn_completed'):
+            self.store.save(run)
 
     def meeting(self, run: OfficeRun, stage: str, detail: str):
         """회의 안건·산출물 공유를 기록한다. 생성되지 않은 LLM 대화를 발화로 꾸미지 않는다."""
@@ -119,33 +133,54 @@ class OfficeService:
                     await operation(backend)
         except Exception as exc:
             exhausted = isinstance(exc, (OfficeLimit, TimeoutError)) or type(exc).__name__ == 'BudgetExceeded'
-            run.status = 'budget_exhausted' if exhausted else 'failed'
+            run.status = 'guard_failed' if isinstance(exc, GuardRejected) else 'budget_exhausted' if exhausted else 'failed'
             run.error = {'code': type(exc).__name__, 'message':
-                         '설정된 실행 예산에 도달했습니다.' if exhausted else '부서 업무 실행에 실패했습니다. 서버의 설정·자료 상태를 확인하세요.'}
+                         'Agent Guard 검증에 재실패했습니다. 검증 기록을 확인하고 요청이나 자료를 보완하세요.' if isinstance(exc, GuardRejected) else '설정된 실행 예산에 도달했습니다.' if exhausted else '부서 업무 실행에 실패했습니다. 서버의 설정·자료 상태를 확인하세요.'}
             self.emit(run, 'execution_stopped', status=run.status, error=run.error)
         finally:
-            for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens'):
+            for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens', 'by_role'):
                 if key in backend.usage:
                     run.usage[key] = backend.usage[key]
             run.usage['execution_seconds'] += round(time.monotonic() - started, 3)
             self.store.save(run)
 
-    async def create(self, request: OfficeRequest) -> OfficeRun:
-        """요청을 저장하고 계획만 생성한 뒤 사람의 승인을 기다린다."""
+    def register_request(self, request: OfficeRequest) -> OfficeRun:
+        """먼저 실행 ID를 발급해 첫 회의가 진행되는 동안에도 화면이 기록을 읽게 한다."""
+        if set(request.agent_models) - set(AGENT_IDS):
+            raise Conflict('새 실행의 모델은 B~F 다섯 AI에게만 배정할 수 있습니다.')
         if request.mode == 'live' and not self.allow_live:
             raise Conflict('실제 실행은 서버의 --allow-live 또는 CLI의 --allow-api-calls 설정이 필요합니다.')
+        if request.mode == 'live':
+            from fin_research.llm.client import load_model_config
+            available = set(load_model_config()['models']) - {'embedding'}
+            if set(request.agent_models.values()) - available:
+                raise Conflict('AI별 모델은 configs/models.yaml에 정의된 채팅 모델 키로 지정하세요.')
         run = OfficeRun(request=request, organization=organization())
         self.store.create(run)
         self.emit(run, 'request_received', mode=request.mode, target_keys=[t.key for t in request.targets])
-        with self.store.operation(run.run_id) as run:
+        return run
+
+    async def prepare_plan(self, run_id: str) -> OfficeRun:
+        """등록된 실행의 계획 회의를 수행하고 사람 승인 앞에서 멈춘다."""
+        with self.store.operation(run_id) as run:
+            self.require_current_organization(run)
+            if run.status != 'planning':
+                raise Conflict('계획 생성 단계가 아닙니다.')
             await self.make_plan(run)
-        return self.store.get(run.run_id)
+        return self.store.get(run_id)
+
+    async def create(self, request: OfficeRequest) -> OfficeRun:
+        """CLI·직접 호출은 계획까지 기다리고 API는 ID 발급과 실행을 분리할 수 있다."""
+        registered = self.register_request(request)
+        return await self.prepare_plan(registered.run_id)
 
     async def make_plan(self, run: OfficeRun):
         """전체 회의에서 제시할 계획 산출물을 생성한다."""
         async def operation(backend):
             self.meeting(run, 'planning', '요청·기업·기간·기준과 부서별 업무를 확인합니다.')
-            run.plans = await self.action(run, 'planning', '조사 범위·질문·부서 업무 계획', lambda: backend.plan(run))
+            async def build():
+                run.plans = await self.action(run, 'planning', '조사 범위·질문·업무 계획', lambda: backend.plan(run))
+            await self.guarded(run, backend, 'plan', build)
             run.status = 'awaiting_plan_approval'
             self.emit(run, 'approval_requested', stage='plan', actor='A', plans=run.plans)
         await self.execute(run, operation)
@@ -155,6 +190,7 @@ class OfficeService:
         if stage not in ('plan', 'final'):
             raise Conflict('승인 단계는 plan 또는 final이어야 합니다.')
         with self.store.operation(run_id) as run:
+            self.require_current_organization(run)
             payload = {'stage': stage, **decision.model_dump()}
             if decision.decision_id in run.decisions:
                 if run.decisions[decision.decision_id] != payload:
@@ -172,6 +208,8 @@ class OfficeService:
                     raise Conflict('미검증·부분 결과의 한계를 확인한 뒤 승인해야 합니다.')
                 self.store.write_report(run, final=True)
             run.decisions[decision.decision_id] = payload
+            if decision.approve and decision.comment.strip():
+                run.feedback.append(decision.comment)
             self.emit(run, 'human_decision', **payload)
             if decision.approve:
                 run.status = 'ready' if stage == 'plan' else 'completed'
@@ -183,9 +221,65 @@ class OfficeService:
             self.store.save(run)
         return self.store.get(run_id)
 
-    async def advance(self, run_id: str) -> OfficeRun:
-        """승인된 작업을 진행하고 최종 승인 지점에서 반드시 멈춘다."""
+    async def human_message(self, run_id: str, message: HumanContribution) -> OfficeRun:
+        """사람 A의 실제 발언만 기록하고 지정된 AI의 답변을 개별 모델로 받는다."""
         with self.store.operation(run_id) as run:
+            self.require_current_organization(run)
+            if run.status not in ('awaiting_plan_approval', 'awaiting_final_approval', 'ready', 'needs_revision'):
+                raise Conflict('실행 중이거나 종료된 상태에서는 별도 질의를 보낼 수 없습니다.')
+            if run.request.mode == 'live' and not self.allow_live:
+                raise Conflict('실제 AI 응답을 허용한 서버에서 질의하세요.')
+            data = message.model_dump(mode='json')
+            if message.message_id in run.human_messages:
+                if run.human_messages[message.message_id] != data:
+                    raise Conflict('동일 메시지 ID의 내용이 다릅니다.')
+                return run
+            run.human_messages[message.message_id] = data
+            run.feedback.append(f"사람 총괄 의견: {message.text}")
+            self.emit(run, 'human_message', agent_id='A', **data)
+            async def operation(backend):
+                from .departments import runtime_for, material
+                runtime = runtime_for(backend, run)
+                await runtime.note(message.recipient, 'human_question_reply',
+                                   {**material(run), 'human_question': data})
+            await self.execute(run, operation)
+        return self.store.get(run_id)
+
+    async def guarded(self, run, backend, stage, operation):
+        """검증 실패 시 직전 업무만 한 번 다시 수행하고 같은 지점의 재실패는 중단한다."""
+        from .guard import inspect, record
+        from pydantic import ValidationError
+        from ai_world.aiworld24.organization_engine import OrganizationPermissionError
+        key = f'r{run.revision}:{stage}'
+        while True:
+            try:
+                await operation()
+                result = await self.action(run, 'verification', f'Agent Guard: {stage}',
+                                           lambda: inspect(backend, run, stage))
+            except (ValidationError, OrganizationPermissionError):
+                # 형식·권한 오류는 보완 대상이며 네트워크·DB 장애는 일반 실패로 구분한다.
+                result = Verification(issues=[Issue(code='invalid_stage_output', severity='blocking',
+                                      detail='업무 산출물의 형식·권한·출처 식별자 검증에 실패했습니다.')])
+            run.verification = result
+            errors = record(run, stage, result, lambda kind, **data: self.emit(run, kind, **data))
+            run.verification_history.append({'stage': stage,
+                'round': run.research_round, **result.model_dump(mode='json')})
+            self.store.save(run)
+            if not errors:
+                return result
+            if run.guard_retries.get(key, 0) >= 1:
+                self.emit(run, 'guard_exhausted', stage=stage, attempt=2)
+                raise GuardRejected(stage)
+            run.guard_retries[key] = 1
+            feedback = 'Agent Guard 보완 요청 (' + stage + '): ' + ' / '.join(i.detail for i in errors)
+            run.feedback.append(feedback)
+            self.emit(run, 'guard_rollback', stage=stage, attempt=1, feedback=feedback)
+            self.store.save(run)
+
+    async def advance(self, run_id: str) -> OfficeRun:
+        """사람이 승인한 범위에서 업무를 수행하고 각 Guard를 통과한 뒤에만 다음 단계로 이동한다."""
+        with self.store.operation(run_id) as run:
+            self.require_current_organization(run)
             if run.request.mode == 'live' and not self.allow_live:
                 raise Conflict('실제 업무 실행을 허용한 서버 또는 CLI에서 진행하세요.')
             if run.status == 'planning':
@@ -195,39 +289,45 @@ class OfficeService:
                 raise Conflict(f'현재 상태({run.status})에서는 조사를 진행할 수 없습니다.')
             async def operation(backend):
                 selected = {key: [s['id'] for s in plan['subtopics']] for key, plan in run.plans.items()}
-                # 회차 한도는 수정마다 적용하고 호출·토큰·작업 한도는 실행 전체에 누적한다.
-                for _ in range(run.request.max_research_rounds):
+                async def collect():
                     run.research_round += 1
                     run.status = 'researching'
-                    await self.action(run, 'research', '검색·SQL·계산 및 근거 수집', lambda: backend.collect(run, selected))
+                    chosen = selected
+                    if run.guard_retries.get(f'r{run.revision}:collection') and run.verification:
+                        repair = {}
+                        for issue in run.verification.issues:
+                            if issue.target_key in selected and issue.subtopic_ids:
+                                ids = [topic for topic in issue.subtopic_ids if topic in selected[issue.target_key]]
+                                if ids:
+                                    repair.setdefault(issue.target_key, []).extend(ids)
+                        if repair:
+                            chosen = {key: list(dict.fromkeys(ids)) for key, ids in repair.items()}
+                    await self.action(run, 'research', '재무 수치·설명 문서와 근거 수집', lambda: backend.collect(run, chosen))
                     run.status = 'verifying'
-                    verification = await self.action(run, 'verification', '수집 결과의 수치·출처 검사',
-                                                     lambda: backend.verify(run, final=False))
-                    verification.issues.extend(audit_links(run))
-                    run.verification = verification
-                    run.verification_history.append({'stage': 'collection', 'round': run.research_round,
-                                                      **verification.model_dump(mode='json')})
-                    self.meeting(run, 'verification', '검증 결과와 추가 수집 대상을 공유합니다.')
-                    self.emit(run, 'verification_result', stage='collection', result=verification.model_dump(mode='json'))
-                    selected = {}
-                    for issue in verification.issues:
-                        if issue.retryable and issue.target_key:
-                            selected.setdefault(issue.target_key, []).extend(issue.subtopic_ids)
-                    selected = {key: list(dict.fromkeys(ids)) for key, ids in selected.items() if ids}
-                    if not selected:
-                        break
+                verification = await self.guarded(run, backend, 'collection', collect)
+                # Guard② 통과 후 회의한다. 회의 제안 자체는 Guard 판정과 별도로 기록한다.
+                recommendations = await backend.meeting(run, 'intermediate')
+                verification.issues.extend(recommendations)
+                run.verification = verification
+                pending = {}
+                for issue in recommendations:
+                    if issue.retryable and issue.target_key:
+                        pending.setdefault(issue.target_key, []).extend(issue.subtopic_ids)
+                if pending and run.research_round < run.request.max_research_rounds:
+                    selected = {key: list(dict.fromkeys(ids)) for key, ids in pending.items() if ids}
                     self.emit(run, 'research_requested', targets=selected)
-                run.status = 'writing'
-                run.drafts = await self.action(run, 'writing', '검증 결과를 반영한 보고서 초안 작성', lambda: backend.write(run))
-                if any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
-                    raise ValueError('대상 기업의 보고서가 누락되었습니다.')
-                run.status = 'verifying'
-                final = await self.action(run, 'verification', '작성 후 보고서 수치 재검증', lambda: backend.verify(run, final=True))
-                # 중간 검증의 오류를 최종 수치 검사로 갱신하되 자료 부족·연결 오류는 유지한다.
-                final.issues.extend(audit_links(run))
+                    await self.guarded(run, backend, 'collection', collect)
+                    await backend.meeting(run, 'intermediate_followup')
+                async def write():
+                    run.status = 'writing'
+                    run.drafts = await self.action(run, 'writing', '검증된 자료로 보고서 작성·편집', lambda: backend.write(run))
+                    run.status = 'verifying'
+                final = await self.guarded(run, backend, 'report', write)
+                # 해결되지 않은 회의 권고는 최종 결과에서 사라지지 않게 남긴다.
+                if not pending:
+                    final.issues.extend(recommendations)
+                final.issues = list({i.model_dump_json(): i for i in final.issues}.values())
                 run.verification = final
-                run.verification_history.append({'stage': 'report', 'round': run.research_round,
-                                                  **final.model_dump(mode='json')})
                 run.report = assemble(run)
                 self.store.write_report(run)
                 run.status = 'awaiting_final_approval'

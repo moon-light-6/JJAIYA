@@ -49,7 +49,7 @@ def test_plan_does_not_start_research(service):
     state = run(service.create(request()))
     assert state.status == 'awaiting_plan_approval'
     assert state.organization['human_manager'] == 'A'
-    assert state.organization['ai_agent_count'] == 12
+    assert state.organization['ai_agent_count'] == 5
     assert state.organization['execution'] == 'event_driven'
     assert state.findings == {}
     with pytest.raises(Conflict):
@@ -63,7 +63,8 @@ def test_complete_flow_waits_for_final_approval(service):
     state = run(service.advance(rid))
     assert state.status == 'awaiting_final_approval'
     assert state.usage['calls'] == 0
-    assert state.verification_history[0]['stage'] == 'collection'
+    assert state.verification_history[0]['stage'] == 'plan'
+    assert state.verification_history[1]['stage'] == 'collection'
     assert state.verification_history[-1]['stage'] == 'report'
     assert (service.store.root / rid / 'draft.md').exists()
     assert not (service.store.root / rid / 'report.md').exists()
@@ -140,7 +141,7 @@ class ProblemBackend(MockBackend):
             return Verification()
         target = state.request.targets[0]
         return Verification(issues=[Issue(code='test_issue', detail='합성 검증 오류', severity=self.severity,
-                            target_key=target.key, subtopic_ids=['profitability'], retryable=True)])
+                            target_key=target.key, subtopic_ids=['profitability'], retryable=self.severity == 'blocking')])
 
 
 def test_verification_routes_only_missing_work_back(service):
@@ -174,10 +175,10 @@ def test_warning_requires_explicit_acknowledgment(service):
 
 
 def test_department_action_limit_stops_without_final_report(service):
-    rid = ready(service, request(max_department_actions=1))
+    rid = ready(service, request(max_department_actions=2))
     state = run(service.advance(rid))
     assert state.status == 'budget_exhausted'
-    assert state.usage['department_actions'] == 1
+    assert state.usage['department_actions'] == 2
     assert not state.report
 
 

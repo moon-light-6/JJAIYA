@@ -90,6 +90,7 @@ models:
 # temperature를 적으면 그 역할에서만 모델 기본값을 덮어쓴다.
 # GPU 1장으로 vLLM 하나만 띄울 때는 모든 model을 같은 키(예: large)로 바꾸면 된다.
 roles:
+  office_agent:    { model: small }
   # Deep Research 흐름 (research/nodes)
   clarify:         { model: large }
   brief:           { model: large }

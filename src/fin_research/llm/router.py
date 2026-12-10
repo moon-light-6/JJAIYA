@@ -55,6 +55,8 @@ def get_llm_for_role(
     budget을 주면 이 LLM의 호출이 그 Budget에 집계되고, 상한 초과 시 BudgetExceeded.
     model_key('large'|'small')를 주면 이번 호출만 역할의 모델 선택을 바꾼다 (CLI·실험용).
     """
+    from fin_research.llm.agent_scope import CURRENT_AGENT, ScopedModel
+    agent = CURRENT_AGENT.get()
     # ① roles 가져오기
     roles = _roles()
 
@@ -65,16 +67,18 @@ def get_llm_for_role(
     # ③ 캐시 원본을 건드리지 않도록 복사한 뒤 model 키 분리
     role_cfg = dict(roles[role] or {})
     role_model_key = role_cfg.pop("model", None)
-    model_key = model_key or role_model_key
+    model_key = agent.model_key if agent is not None else (model_key or role_model_key)
     if model_key is None:
         raise ValueError(f"역할 {role!r}에 'model'이 지정되지 않았습니다 (models.yaml roles).")
 
     # ④ 예산 콜백 붙이기 (ChatOpenAI 생성자의 callbacks 인자로 전달)
     if budget is not None:
-        overrides = {**overrides, "callbacks": [BudgetCallbackHandler(budget, role)]}
+        usage_role = f'{agent.agent_id}.{role}' if agent is not None else role
+        overrides = {**overrides, "callbacks": [BudgetCallbackHandler(budget, usage_role)]}
 
     # ⑤ 역할 값 + 호출 overrides를 합쳐 client에 넘김
-    return get_chat_model(model_key, **{**role_cfg, **overrides})
+    model = get_chat_model(model_key, **{**role_cfg, **overrides})
+    return ScopedModel(model, agent, role) if agent is not None else model
 
 
 if __name__ == "__main__":

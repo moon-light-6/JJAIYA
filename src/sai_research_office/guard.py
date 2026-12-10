@@ -1,0 +1,78 @@
+"""세 단계의 Python 검사·LLM 의미 검토를 분리하고 이전 업무 복귀를 최대 한 번만 허용한다."""
+from __future__ import annotations
+
+from copy import deepcopy
+from hashlib import sha256
+import json
+
+from pydantic import ValidationError
+from fin_research.research.state import Brief
+from .models import Issue, Verification, now
+from .departments import runtime_for
+
+
+class GuardRejected(RuntimeError):
+    """한 번 보완 후에도 오류가 남으면 다음 단계 실행과 승인을 막는다."""
+
+
+def plan_checks(run) -> Verification:
+    """계획의 형식·기업·연도·기준·공시 범위와 실행할 질문을 검사한다."""
+    result = Verification()
+    expected = {t.key for t in run.request.targets}
+    if set(run.plans) != expected:
+        result.issues.append(Issue(code='plan_targets', severity='blocking', detail='계획의 기업·공시 범위가 요청과 다릅니다.'))
+    for target in run.request.targets:
+        try:
+            plan = Brief.model_validate(run.plans.get(target.key, {}))
+            if (plan.company, plan.corp_code, plan.years, plan.scope) != (target.company, target.corp_code, [target.fiscal_year], target.scope):
+                raise ValueError('기업·기간·기준 불일치')
+            if not plan.objective.strip() or len({s.id for s in plan.subtopics}) != len(plan.subtopics):
+                raise ValueError('목적 누락 또는 중복 주제')
+            if any(not (s.questions or s.db_items or s.db_ratios) or any(not q.strip() for q in s.questions) for s in plan.subtopics):
+                raise ValueError('실행할 업무 누락')
+        except (ValidationError, ValueError):
+            result.issues.append(Issue(code='invalid_plan', severity='blocking', target_key=target.key,
+                                       detail='조사 계획의 형식·대상·기간·기준 또는 질문을 확인해야 합니다.'))
+    return result
+
+
+async def inspect(backend, run, stage: str) -> Verification:
+    """추가 의미 Guard를 꺼도 기본 형식·권한·재무 수치·근거 검사는 유지한다."""
+    if stage == 'plan':
+        result = plan_checks(run)
+        if not result.issues and run.request.agent_guard_enabled:
+            result.details['guard_llm'] = await runtime_for(backend, run).review('E', 'guard_plan', {
+                'request': run.request.request, 'targets': [t.model_dump() for t in run.request.targets],
+                'plans': run.plans, 'commands': {'B': '계획', 'C': '숫자 조회·계산', 'D': '문서 검색', 'E': '독립 검증', 'F': '보고서 작성'},
+                'review_rule': '사용자 의도 누락·권한 위반·실행 불가능 등 실제 오류만 issues에 기록한다.'})
+    else:
+        result = await backend.verify(run, final=stage == 'report')
+        from .service import audit_links
+        result.issues.extend(audit_links(run))
+        result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
+        if stage == 'report' and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
+            result.issues.append(Issue(code='missing_draft', severity='blocking', detail='대상 기업의 보고서가 누락되었습니다.'))
+    return result
+
+
+def record(run, stage, result, emit) -> list[Issue]:
+    """검증별 판정·오류·산출물 해시와 수정 전후 원문을 영구 기록한다."""
+    python_issues = list(result.issues)
+    llm = result.details.get('guard_llm')
+    llm_issues = [Issue.model_validate(i) for i in (llm or {}).get('issues', [])]
+    errors = [i for i in python_issues if i.severity == 'blocking' or i.retryable] + llm_issues
+    # LLM 오류도 현재 검증 결과와 사람 화면에 남기며 Python 불일치를 제거하지 않는다.
+    result.issues.extend(llm_issues)
+    artifact = deepcopy(run.plans if stage == 'plan' else run.findings if stage == 'collection' else run.drafts)
+    serialized = json.dumps(artifact, ensure_ascii=False, sort_keys=True, default=str)
+    entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round,
+             'attempt': run.guard_retries.get(f'r{run.revision}:{stage}', 0) + 1,
+             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(i.severity == 'blocking' or i.retryable for i in python_issues),
+                 'issues': [i.model_dump() for i in python_issues]},
+             'llm': {'enabled': run.request.agent_guard_enabled, 'executed': llm is not None,
+                 'passed': not llm_issues if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
+             'passed': not errors, 'artifact_sha256': sha256(serialized.encode()).hexdigest(), 'artifact': artifact}
+    run.guard_history.append(entry)
+    emit('guard_checked', stage=stage, attempt=entry['attempt'], passed=entry['passed'],
+         python=entry['python'], llm=entry['llm'], artifact_sha256=entry['artifact_sha256'])
+    return errors

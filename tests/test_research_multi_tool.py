@@ -290,3 +290,34 @@ class ResearchMultiToolTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_office_numeric_and_document_roles_do_not_repeat_each_others_tools():
+    """두 담당자가 같은 질문 기록을 공유하면서 숫자·문서 작업만 각각 실행한다."""
+    calls = []
+    def loop(question, context, directory, **kwargs):
+        plan = kwargs.get('plan_override') or {}
+        calls.append(plan)
+        numeric = bool(plan.get('metrics'))
+        return {'context':context.model_dump(), 'stop_reason':'complete',
+                'findings':{'status':'draft','answer':'합성 확인 [S1]','evidence_ids':['S1']},
+                'evidences':[{'evidence_id':'S1','source_file':'합성_숫자' if numeric else '합성_문서',
+                              'chunk_id':'num' if numeric else 'doc','text':'합성 근거',
+                              'source_format':'xml','source_xpath':'/DOCUMENT/P[1]' if numeric else '/DOCUMENT/P[2]'}],
+                'numbers':[{'metric':'revenue','value':'1000000','unit':'원','context':context.model_dump(),
+                            'source_ids':['S1']}] if numeric else [], 'document_summary':'' if numeric else '원문 설명'}
+    topic = TOPIC.model_copy(update={'db_items':['revenue'],'questions':['매출 감소 원인은?']})
+    brief = BRIEF.model_copy(update={'subtopics':[topic]})
+    node = make_loop_researcher(search_tools=FixtureSearchCache(),tool_loop_fn=loop)
+    config = outer_graph.run_config(Budget(), research_rcept_no=CONTEXT.rcept_no)
+    async def check():
+        first = (await node({'subtopic':topic,'brief':brief,'round':1,'task_kind':'numeric'},config))['findings'][0]
+        assert len(calls)==1 and calls[0]['metrics']==['revenue']
+        assert first.question_results[0].numbers, first.question_results[0].limitations
+        assert first.question_results[0].numbers[0].value=='1000000'
+        second = (await node({'subtopic':topic,'brief':brief,'round':1,'task_kind':'document',
+                              'previous_finding':first},config))['findings'][0]
+        assert len(calls)==2 and calls[1]['metrics']==[]
+        assert calls[1]['document_question']=='매출 감소 원인은?'
+        assert second.question_results[0].numbers[0].value=='1000000'
+    asyncio.run(check())

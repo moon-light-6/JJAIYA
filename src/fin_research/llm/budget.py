@@ -141,7 +141,11 @@ class BudgetCallbackHandler(BaseCallbackHandler):
 
     def on_chat_model_start(self, serialized: dict[str, Any], messages: Any, **kwargs: Any) -> None:
         # 호출 "전": 이미 상한에 도달했으면 여기서 중단 (돈·시간을 쓰기 전에)
-        self.budget.check()
+        reserve = getattr(self.budget, 'reserve_call', None)
+        if reserve is not None:
+            reserve(self.role)
+        else:
+            self.budget.check()
 
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         # 호출 "후": 토큰 기록. usage_metadata가 없으면(일부 vLLM/가짜 모델) 호출 수만 센다.
