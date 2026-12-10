@@ -6,6 +6,7 @@ from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from fin_research.llm.client import structured
 from fin_research.tools.financial_models import FinancialContext, Metric, RatioName
 from fin_research.tools.financial_catalog import capabilities, CATALOG
 
@@ -48,6 +49,6 @@ def create_plan(question: str, context: FinancialContext, model) -> ResearchPlan
         ("system", path.read_text(encoding="utf-8")),
         ("human", "지원 기능\n{capabilities}\n고정 조사 기준\n{context}\n\n질문\n{question}"),
     ])
-    chain = prompt | model.with_structured_output(ResearchPlan, method="json_schema", strict=True)
+    chain = prompt | structured(model, ResearchPlan)
     return ResearchPlan.model_validate(chain.invoke({"context": context.model_dump_json(), "question": question,
                                                      "capabilities": capabilities()}))

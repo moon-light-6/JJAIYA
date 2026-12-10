@@ -8,6 +8,8 @@ from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field
 
+from fin_research.llm.client import structured
+
 PROMPT_PATH = (
     Path(__file__).resolve().parents[4]
     / "configs/prompts/research/loop_findings.md"
@@ -37,9 +39,7 @@ def generate_findings(question: str, evidences: list[dict], model) -> GroundedAn
         ("system", PROMPT_PATH.read_text(encoding="utf-8")),
         ("human", "질문\n{question}\n\n검색 근거 JSON\n{evidences}"),
     ])
-    structured_model = model.with_structured_output(
-        GroundedAnswer, method="json_schema", strict=True,
-    )
+    structured_model = structured(model, GroundedAnswer)
     chain = prompt | structured_model
     result = chain.invoke({
         "question": question,

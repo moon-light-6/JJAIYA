@@ -41,6 +41,46 @@ models:
     timeout: 60
     max_retries: 2
 
+  # --- 다른 공급자 ---
+  # provider: openai(기본, 생략 가능) | anthropic | google | deepseek
+  # api_key_env를 생략하면 공급자 기본값을 쓴다: ANTHROPIC_API_KEY / GEMINI_API_KEY / DEEPSEEK_API_KEY
+  # model_env에 적힌 환경변수가 .env에 있으면 model 값보다 우선한다 (모델 ID를 코드·설정 수정 없이 바꿀 때).
+  # 역할에서 쓰려면 roles에 예: writer: { model: claude }
+  gpt6:
+    model: gpt-6-luna
+    api_key_env: OPENAI_API_KEY
+    supports_temperature: false   # 이 모델은 temperature 지정을 거부한다 (역할의 temperature도 무시)
+    max_tokens: 4096
+    timeout: 120
+    max_retries: 2
+
+  claude:
+    provider: anthropic
+    model: claude-haiku-5-5   # .env의 ANTHROPIC_MODEL이 있으면 그 값이 우선
+    model_env: ANTHROPIC_MODEL
+    supports_temperature: false   # 이 모델은 temperature 지정을 거부한다 (역할의 temperature도 무시)
+    max_tokens: 4096
+    timeout: 120
+    max_retries: 2
+
+  gemini:
+    provider: google
+    model: gemini-3.5-flash-lite  # .env의 GEMINI_MODEL이 있으면 그 값이 우선
+    model_env: GEMINI_MODEL
+    temperature: 0.2
+    max_tokens: 4096
+    timeout: 120
+    max_retries: 2
+
+  deepseek:
+    provider: deepseek        # 주소 기본값 https://api.deepseek.com (OpenAI 호환)
+    model: deepseek-flash     # .env의 DEEPSEEK_MODEL이 있으면 그 값이 우선
+    model_env: DEEPSEEK_MODEL
+    temperature: 0.2
+    max_tokens: 4096
+    timeout: 120
+    max_retries: 2
+
   embedding:                  # 벡터 DB용 (OpenAIEmbeddings)
     base_url: null
     model: text-embedding-3-small
