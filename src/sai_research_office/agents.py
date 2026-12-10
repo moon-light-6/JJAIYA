@@ -27,7 +27,8 @@ class Question(Contract):
 
 class AgentReply(Contract):
     """발언은 모델이 생성하고 발화자·승인 권한은 코드가 고정한다."""
-    speech: str = Field(min_length=1, max_length=2400)
+    speech: str = Field(min_length=1, max_length=2400,
+        description='2,000자 이내로 쓴다. 세부 수치를 모두 나열하지 말고 핵심만 쓰고, 근거는 evidence_ids로 연결한다.')
     questions: list[Question] = Field(default_factory=list, max_length=2)
     # 실제 조사에서 정상 근거가 30개를 넘을 수 있다. 개수 대신 아래 실행 장부 검사로 허용 범위를 제한한다.
     evidence_ids: list[str] = Field(default_factory=list,

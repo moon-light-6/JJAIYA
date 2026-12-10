@@ -93,6 +93,7 @@ def parse_output(text: str, schema: type[T]) -> T:
     except ValidationError as e:
         items = [
             f"{'.'.join(str(p) for p in err['loc']) or '(최상위)'}: {err['msg']}"
+            + (f" (지금 {len(err['input'])}자)" if err['type'] == 'string_too_long' and isinstance(err.get('input'), str) else '')
             for err in e.errors()[:_MAX_ERROR_ITEMS]
         ]
         more = e.error_count() - len(items)
@@ -115,6 +116,13 @@ def format_instructions(schema: type[BaseModel]) -> str:
 
 
 def _retry_message(error: OutputParseError) -> str:
+    if "at most" in str(error) and "characters" in str(error):
+        # 길이 초과에 '같은 내용'을 요구하면 모델이 같은 길이로 다시 쓴다.
+        return (
+            f"이전 응답을 처리하지 못했습니다.\n오류: {error}\n"
+            "길이 제한을 넘은 필드는 핵심만 남겨 제한보다 충분히 짧게 줄이고, "
+            "스키마에 맞는 JSON 객체 하나로만 다시 출력하세요."
+        )
     return (
         f"이전 응답을 처리하지 못했습니다.\n오류: {error}\n"
         "같은 내용을 스키마에 맞는 JSON 객체 하나로만 다시 출력하세요."
