@@ -40,7 +40,7 @@
 10. 뽑을 주장이 없으면 빈 목록을 돌려줍니다.
 11. `value_kind`: 실적·잔액 자체는 level, 전년 대비 증가액·감소액은 change로 구분합니다.
     "매출이 전년 대비 1,474억원 감소"는 value=-1474, value_kind=change이며 전년도 매출 1474억원이 아닙니다.
-    감소액은 음수, 증가액은 양수입니다. 당기의 전년 대비 증감은 period=current입니다.
+    감소액·감소율은 음수, 증가액·증가율은 양수입니다. 예: "매출은 전년 대비 4.7% 감소" → value -4.7, operation growth_rate. 당기의 전년 대비 증감은 period=current입니다.
 12. 계산은 기본 계정과 연산으로 나눕니다. '매출원가 증감'은 base_item='매출원가', operation='difference'입니다.
     '매출액 증감률'은 base_item='매출액', operation='growth_rate'이며 원문 %를 그대로 둡니다.
     전년 대비 증감은 전기 잔액이 아닙니다. 기본 실적은 operation='level'입니다.

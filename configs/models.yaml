@@ -50,7 +50,7 @@ models:
     model: gpt-6-luna
     api_key_env: OPENAI_API_KEY
     supports_temperature: false   # 이 모델은 temperature 지정을 거부한다 (역할의 temperature도 무시)
-    max_tokens: 4096
+    max_tokens: 16000             # 생각(reasoning) 토큰도 이 한도에 들어간다. 4096이면 생각만 하다 빈 응답이 난다
     timeout: 120
     max_retries: 2
 

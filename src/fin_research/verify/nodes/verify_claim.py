@@ -33,7 +33,7 @@ from fin_research.verify.accounts import (
 from fin_research.tools.financial_expression import resolve_expression, calculate_period_change
 from fin_research.verify.numbers import PERCENT, UNIT_SCALE, compare, normalize_unit, to_won
 from fin_research.verify.state import Claim, ClaimVerifyInput, Verdict, VerifyEvidence
-from fin_research.verify.measurement_basis import result_loss,lookup_for_claim,comparable_amount,statement_basis
+from fin_research.verify.measurement_basis import result_loss,lookup_for_claim,comparable_amount,statement_basis,stated_decrease
 
 DB_SOURCE = "fin.dart_financial_accounts"
 
@@ -211,7 +211,7 @@ def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
             db_value=float(calculate_period_change(values[0].amount,previous.amount,expression.operation))
         except ValueError as exc:
             return _verdict(claim,'unverifiable',str(exc),notes,reason_code='unclear_basis')
-        if expression.direction<0:
+        if expression.direction<0 or stated_decrease(claim,value):
             value=-abs(value)
         if expression.operation=='growth_rate':
             target=Target(True,target.label+' 증감률',target.parts)

@@ -48,6 +48,22 @@ def result_loss(claim):
                 and alias and alias.key in ('operating_income','net_income'))
 
 
+_DECREASE_WORDS = r'(?:감소|하락|축소|줄어|줄었)'
+
+
+def stated_decrease(claim, value):
+    """원문에서 추출한 숫자 바로 뒤에 '감소·하락' 같은 말이 붙어 있으면 증감 값을 음수로 본다.
+
+    예: '전년 대비 4.7% 감소'에서 4.7을 양수로 뽑은 경우. 숫자 뒤에 붙은 말만 보고,
+    문장 다른 곳의 '감소'는 보지 않는다. 이미 음수면 그대로 둔다.
+    """
+    from fin_research.verify.numbers import parse_number
+    if value is None or value <= 0:
+        return False
+    pattern = r'(\d[\d,]*(?:\.\d+)?)\s*(?:%p?|퍼센트(?:포인트)?|(?:백만|십억|[조억만천])?\s*원)?\s*' + _DECREASE_WORDS
+    return any(parse_number(text) == abs(value) for text in re.findall(pattern, claim.text))
+
+
 def other_amount_matches(claim, value, unit, db_value):
     """주장 원문에서, 추출한 숫자 말고 같은 단위로 적힌 다른 금액 중 DB 값과 일치하는 것이 있는지 본다.
 

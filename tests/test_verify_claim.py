@@ -306,3 +306,34 @@ def test_swapped_period_that_matches_neither_still_blocks():
               scope="consolidated", period="prior", page=2)
     assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
 
+
+def _decrease_store():
+    # 매출 1,000억 → 953억: -4.7%
+    return AccountStore(fetch=FakeFetch([row('CIS', 'ifrs-full_Revenue', '매출액', 95_300_000_000, 100_000_000_000)]))
+
+
+def _growth_claim(text, value):
+    return Claim(id="C1", text=text, item="매출액", value=value, unit="%", year=2025, scope="consolidated",
+                 period="current", value_kind="change", operation="growth_rate", base_item="매출액", page=2)
+
+
+def test_positive_rate_followed_by_decrease_word_is_negated():
+    """gpt-6-luna 실행: '전년 대비 4.7% 감소'를 +4.7로 뽑았다."""
+    text = "2025년 연결 매출은 953억원으로 전년 대비 4.7% 감소했고, 영업이익은 41.1% 감소했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "match"
+
+
+def test_positive_rate_with_increase_word_still_mismatches():
+    text = "2025년 연결 매출은 전년 대비 4.7% 증가했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_decrease_word_elsewhere_in_sentence_does_not_flip_sign():
+    # '감소'가 다른 숫자 뒤에만 있으면 4.7은 뒤집지 않는다
+    text = "2025년 연결 매출은 전년 대비 4.7% 늘었고, 영업이익은 41.1% 감소했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_gpt6_output_limit_leaves_room_for_reasoning():
+    from fin_research.llm.router import load_model_config
+    assert load_model_config()["models"]["gpt6"]["max_tokens"] >= 16000
