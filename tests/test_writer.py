@@ -51,11 +51,14 @@ def run_writer(responses, error=None):
 
     class FakeWriter:
         async def ainvoke(self, messages):
-            title = messages[-1].content.split("섹션: ")[1].split("\n")[0]
+            title = messages[1].content.split("섹션: ")[1].split("\n")[0]  # 재작성 요청이 뒤에 붙어도 첫 질문 기준
             calls.append(title)
             if error:
                 raise error
-            return AIMessage(responses[title])
+            answer = responses[title]
+            if isinstance(answer, list):  # [첫 답, 다시 쓴 답]
+                answer = answer[min(calls.count(title), len(answer)) - 1]
+            return AIMessage(answer)
 
     with patch.object(writer, "get_llm_for_role", return_value=FakeWriter()), \
             patch.object(writer, "load_prompt", return_value="SYSTEM"):
@@ -171,6 +174,35 @@ class TestWriterNode(unittest.TestCase):
         answers = {**GOOD, "현금흐름": "약 3.1조원 [S4]", "요약": "현금흐름 약 3.1조원 [S4]."}
         out, _ = run_writer(answers)
         self.assertNotIn("3.1조", section(out.update["report"], "요약"))
+
+    def test_failed_section_is_rewritten_once(self):
+        answers = {**GOOD, "현금흐름": ["영업활동으로 약 3.1조원을 벌었습니다. [S4]", GOOD["현금흐름"]]}
+        out, calls = run_writer(answers)
+        self.assertEqual(section(out.update["report"], "현금흐름"), GOOD["현금흐름"])
+        self.assertEqual(calls.count("현금흐름"), 2)
+        self.assertTrue(any("1회 다시 써서 통과" in e for e in out.update["errors"]))
+
+    def test_rewrite_failing_again_uses_fallback(self):
+        out, calls = run_writer({**GOOD, "현금흐름": "약 3.1조원 [S4]"})
+        self.assertEqual(calls.count("현금흐름"), 2)  # 다시 쓰기는 한 번만
+        self.assertEqual(section(out.update["report"], "현금흐름"), FINDINGS[2].summary)
+
+    def test_conclusion_may_mention_analysis_year(self):
+        answer = "2025년 수익성과 현금 창출력이 양호하나 계류 중인 소송을 지켜볼 필요가 있습니다."
+        out, calls = run_writer({**GOOD, "결론": answer})
+        self.assertEqual(section(out.update["report"], "결론"), answer)
+        self.assertEqual(calls.count("결론"), 1)
+
+    def test_long_conclusion_is_rewritten(self):
+        long = "수익성이 좋습니다. 현금이 들어왔습니다. 소송이 있습니다. 확인하지 못한 주제가 있습니다."
+        out, calls = run_writer({**GOOD, "결론": [long, GOOD["결론"]]})
+        self.assertEqual(section(out.update["report"], "결론"), GOOD["결론"])
+        self.assertTrue(any("4문장 → 3문장 이하로" in e for e in out.update["errors"]))
+
+    def test_sentence_count(self):
+        self.assertEqual(writer.sentence_count("영업이익률은 10.06%입니다. 감소했습니다."), 2)
+        self.assertEqual(writer.sentence_count("마침표 없이 끝난 문장"), 1)
+        self.assertEqual(writer.sentence_count(""), 0)
 
     def test_conclusion_input_lists_missing_topics(self):
         inputs = {}

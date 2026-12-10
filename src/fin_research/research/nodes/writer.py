@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from decimal import Decimal
 from typing import Literal
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END
 from langgraph.types import Command
@@ -24,12 +25,28 @@ from fin_research.research.text_checks import citations_in, numbers_in
 
 # 검사
 
-def check_section(written: str, source_text:str, allowed_ids: set[str], allow_numbers: bool = True)->list[str]:
-    """쓴 문장의 문제 목록. 비어 있으면 통과. allow_numbers=False면(결론) 숫자를 쓰면 안 된다."""
+CONCLUSION_MAX_SENTENCES = 3
+# 문장 끝: 한글 바로 뒤의 마침표·물음표·느낌표 ('10.06%' 같은 소수점은 제외)
+_SENTENCE_END = re.compile(r"(?<=[가-힣])[.!?](?=\s|$)")
+
+
+def sentence_count(text: str) -> int:
+    """'~습니다.'로 끝나는 문장 수. 마침표 없이 끝난 마지막 문장도 센다."""
+    text = text.strip()
+    return len(_SENTENCE_END.findall(text)) + (1 if text and not text.endswith((".", "!", "?")) else 0)
+
+
+def check_section(written: str, source_text:str, allowed_ids: set[str], allow_numbers: bool = True,
+                  allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None)->list[str]:
+    """쓴 문장의 문제 목록. 비어 있으면 통과.
+    allow_numbers=False면(결론) 숫자를 쓰면 안 된다. 단 allowed_numbers(분석 연도 등)는 허용한다."""
     problems=[]
-    if not allow_numbers and numbers_in(written):
-        problems.append(f"결론에 숫자 사용:{','.join(sorted(numbers_in(written)))}")
-    new_numbers=numbers_in(written)- numbers_in(source_text)
+    banned = numbers_in(written) - set(allowed_numbers)
+    if not allow_numbers and banned:
+        problems.append(f"결론에 숫자 사용:{','.join(sorted(banned))}")
+    if max_sentences is not None and (count := sentence_count(written)) > max_sentences:
+        problems.append(f"{count}문장 → {max_sentences}문장 이하로")
+    new_numbers=numbers_in(written)- numbers_in(source_text) - set(allowed_numbers)  # 연도는 입력 머리글에 있다
     if new_numbers:
         problems.append(f"입력에 없는 숫자:{','.join(sorted(new_numbers))}")
     bad_ids=citations_in(written)- allowed_ids
@@ -167,21 +184,37 @@ def statements_section(findings: list[Finding]) -> str:
 
 # LLM 호출
 
-async def write_one(llm,system:str,title: str, source: str, company: str, years: str)-> str:
+async def write_one(llm,system:str,title: str, source: str, company: str, years: str,
+                    retry: tuple[str, list[str]] | None = None)-> str:
+    """retry=(이전 답변, 문제 목록)이면 지적을 붙여 한 번 더 쓰게 한다."""
     messages=[
         SystemMessage(system),
         HumanMessage(f"기업: {company}\n사업연도: {years}\n섹션: {title}\n\n{source}"),
     ]
+    if retry:
+        previous, problems = retry
+        messages += [AIMessage(previous), HumanMessage(
+            "위 답변이 검사를 통과하지 못했습니다: " + "; ".join(problems)
+            + "\n규칙을 지켜 섹션 본문을 다시 쓰세요. 입력에 없는 숫자·출처는 쓰지 마세요.")]
     response=await llm.ainvoke(messages)
     return message_text(response).strip()
 
-async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True):
-    """(본문, 경고). LLM 실패·검사 실패면 fallback 문장을 쓴다."""
+async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True,
+                        allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None):
+    """(본문, 경고). 검사에 걸리면 지적을 붙여 1회 다시 쓰고, 그래도 실패하거나 LLM이 실패하면 fallback."""
+    def check(text):
+        return check_section(text, source, allowed_ids, allow_numbers, allowed_numbers, max_sentences)
     try:
         written=await write_one(llm,system,title,source,company,years)
+        problems=check(written)
+        if problems:
+            first_problems = problems
+            written=await write_one(llm,system,title,source,company,years, retry=(written, problems))
+            problems=check(written)
+            if not problems:
+                return written, f"writer {title}: {'; '.join(first_problems)} → 1회 다시 써서 통과"
     except BudgetExceeded as e:
         return  fallback, f"writer {title}: [예산 초과] 조사 결과 문장을 그대로 사용 ({e})"
-    problems=check_section(written,source,allowed_ids,allow_numbers)
     if problems:
         excerpt = " ".join(written.split())[:120]
         return fallback,f"writer {title}: {'; '.join(problems)} → 대체 문장 사용 (LLM 답변: {excerpt})"
@@ -253,8 +286,11 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
                 fallback += f" {', '.join(partial)} 항목은 일부만 확인했으며 미확인 내용을 추가 검토해야 합니다."
         else:
             fallback = " ".join(written[s.title].split(". ")[0].rstrip(".") + "." for s in done)
-        text, warning = await write_checked(llm, system, title, body_text, allowed, fallback,
-                                            brief.company, years, allow_numbers=title != CONCLUSION_TITLE) if llm is not None else (fallback, None)
+        conclusion = title == CONCLUSION_TITLE
+        text, warning = await write_checked(
+            llm, system, title, body_text, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
+            allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
+            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None) if llm is not None else (fallback, None)
         if partial:
             text += f"\n\n일부만 확인한 주제: {', '.join(partial)}. 전체 조사 완료를 의미하지 않습니다."
         written[title] = text
