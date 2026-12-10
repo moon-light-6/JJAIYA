@@ -37,6 +37,7 @@ class OfficeRequest(Contract):
     request: str = Field(min_length=1, max_length=8000)
     targets: list[Target] = Field(min_length=1, max_length=5)
     mode: Literal["mock", "live"] = "mock"
+    mock_fault_test: bool = False
     max_research_rounds: int = Field(default=2, ge=1, le=5)
     loop_rounds: int = Field(default=3, ge=1, le=5)
     questions_per_topic: int = Field(default=2, ge=1, le=4)
@@ -64,6 +65,13 @@ class OfficeRequest(Contract):
         """동일 공시의 중복 배정을 막는다."""
         if len({t.key for t in self.targets}) != len(self.targets):
             raise ValueError("동일 기업·연도·기준·접수번호를 중복 지정할 수 없습니다.")
+        return self
+
+    @model_validator(mode="after")
+    def mock_fault_test_is_mock_only(self):
+        """장애 주입은 실제 실행 요청에 포함될 수 없다."""
+        if self.mock_fault_test and self.mode != 'mock':
+            raise ValueError('장애 테스트는 Mock 모드에서만 사용할 수 있습니다.')
         return self
 
 
@@ -109,11 +117,18 @@ class OfficeRun(Contract):
     request: OfficeRequest
     status: Literal["planning", "awaiting_plan_approval", "ready", "researching", "verifying",
                     "writing", "awaiting_final_approval", "needs_revision", "completed",
-                    "budget_exhausted", "guard_failed", "failed"] = "planning"
+                    "budget_exhausted", "guard_failed", "failed", "interrupted", "action_required"] = "planning"
     created_at: str = Field(default_factory=now)
     updated_at: str = Field(default_factory=now)
     revision: int = 1
     research_round: int = 0
+    current_stage: str = "planning"
+    current_task: dict[str, Any] | None = None
+    resume_status: str | None = None
+    completed_tasks: list[str] = Field(default_factory=list)
+    retry_counts: dict[str, int] = Field(default_factory=dict)
+    mock_fault_released: bool = False
+    mock_fault_injection_count: int = 0
     organization: dict[str, Any] = Field(default_factory=dict)
     agent_states: dict[str, dict] = Field(default_factory=dict)
     meetings: list[dict] = Field(default_factory=list)

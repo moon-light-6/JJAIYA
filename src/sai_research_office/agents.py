@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import re
 import threading
 from contextlib import contextmanager
@@ -250,7 +251,8 @@ class AgentRuntime:
                   participants=list(self.departments), human_manager='A')
         transcript = await self.engine.meeting(meeting_id, self.ask, material, self.run.request.meeting_followups)
         result = {'meeting_id': meeting_id, 'phase': phase, 'transcript': transcript,
-                  'origin': self.run.request.mode, 'completed_at': now()}
+                  'origin': self.run.request.mode, 'revision': self.run.revision,
+                  'research_round': self.run.research_round, 'completed_at': now()}
         self.run.meetings.append(result)
         self.emit('meeting_completed', meeting_id=meeting_id, phase=phase,
                   speakers=list(dict.fromkeys(m['agent_id'] for m in transcript)))
@@ -259,8 +261,18 @@ class AgentRuntime:
     async def task(self, aid: str, phase: str, function, material=None):
         """부서별 실무 함수를 실제 구성원 문맥 안에서 실행한다."""
         task_id = f'{self.run.run_id}:r{self.run.revision}:{phase}:{aid}:{self.run.agent_states[aid]["completed_tasks"]+1}'
+        self.run.current_task = {'task_id': task_id, 'department': self.departments[aid],
+                                 'actor': aid, 'work': phase}
         async def execute():
             with self.scope(aid, phase, material):
+                if self.run.request.mode == 'mock' and self.run.request.mock_fault_test:
+                    await asyncio.sleep(3)
+                    if (aid == 'D' and phase.startswith('document_research_round_')
+                            and not self.run.mock_fault_released):
+                        self.run.mock_fault_injection_count += 1
+                        self.emit('mock_fault_injected', agent_id=aid, task_id=task_id, phase=phase,
+                                  injection=self.run.mock_fault_injection_count, error_type='TimeoutError')
+                        raise TimeoutError('Mock 장애 테스트: D 문서 조사 Timeout')
                 return await function()
         return await self.engine.work(aid, task_id, execute)
 

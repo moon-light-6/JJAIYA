@@ -58,6 +58,7 @@ class MockBackend:
     """실제 기업 수치 대신 합성 근거로 승인·전달·재조사 흐름만 검증한다."""
     def __init__(self):
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self.emit = lambda *_args, **_kwargs: None
 
     @asynccontextmanager
     async def session(self, run: OfficeRun, emit):
@@ -116,16 +117,33 @@ class MockBackend:
                 text = f"모의 실행용 합성 {topic['title']} 근거입니다. 실제 기업 분석 결과가 아닙니다."
                 evidence[eid] = {"evidence_id": eid, "source_file": f"mock://{target.key}",
                                  "chunk_id": topic['id'], "text": text, "source_format": "mock"}
-                # 모의 실행도 C의 숫자 업무 뒤에는 D가 처리할 미완료 설명 질문을 남긴다.
-                questions = [QuestionFinding(question=q, status='insufficient_evidence' if actor == 'C' else 'draft',
-                    summary='' if actor == 'C' else text, retryable=actor == 'C') for q in topic.get('questions', [])]
-                finding = Finding(subtopic_id=topic['id'], status="partial" if actor == 'C' and questions else "draft", summary=f"{text} [{eid}]",
+                # 장애 테스트 모드에서는 C의 완료와 D의 미완료 작업을 분리해 재개 경계를 눈으로 확인한다.
+                previous = old.get(topic['id'], {})
+                if run.request.mock_fault_test:
+                    previous_questions = previous.get('question_results', [])
+                    numeric_questions = [q for q in previous_questions if q.get('task_kind') == 'numeric']
+                    if actor == 'C':
+                        numeric_questions = [QuestionFinding(question=f"{topic['title']} 모의 숫자 조사",
+                            task_kind='numeric', status='draft', summary='C의 모의 숫자 조사 작업을 완료했습니다.',
+                            evidence_ids=[eid], retryable=False).model_dump(mode='json')]
+                    document_questions = [QuestionFinding(question=q,
+                        status='insufficient_evidence' if actor == 'C' else 'draft',
+                        summary='' if actor == 'C' else text, retryable=actor == 'C').model_dump(mode='json')
+                        for q in topic.get('questions', [])]
+                    questions = [QuestionFinding.model_validate(q) for q in numeric_questions] + [
+                        QuestionFinding.model_validate(q) for q in document_questions]
+                else:
+                    questions = [QuestionFinding(question=q, status='insufficient_evidence' if actor == 'C' else 'draft',
+                        summary='' if actor == 'C' else text, retryable=actor == 'C') for q in topic.get('questions', [])]
+                incomplete = any(q.status != 'draft' for q in questions)
+                finding = Finding(subtopic_id=topic['id'], status="partial" if incomplete else "draft", summary=f"{text} [{eid}]",
                                   evidence_ids=[eid], sources=[EvidenceRef(id=eid, source_file=f"mock://{target.key}",
                                   chunk_id=topic['id'], quote=text)], round=run.research_round,
-                                  question_results=questions, retryable=actor == 'C')
+                                  question_results=questions, retryable=incomplete)
                 old[topic['id']] = finding.model_dump(mode="json")
-            run.findings[target.key] = list(old.values())
-            run.evidences[target.key] = list(evidence.values())
+                run.findings[target.key] = list(old.values())
+                run.evidences[target.key] = list(evidence.values())
+                self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic['id'], checkpoint=True)
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """실제 정확도를 주장하지 않고 모의 검증임을 명시한다."""
@@ -263,16 +281,25 @@ class LiveBackend(MockBackend):
                     actor = CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None
                     self.emit('tool_task_started', actor=actor,
                               target_key=target.key, subtopic_id=topic.id)
+                    def save_question_checkpoint(finding):
+                        old[finding.subtopic_id] = finding
+                        run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
+                        run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                        self.emit('checkpoint_saved', unit='research_question', target_key=target.key,
+                                  subtopic_id=topic.id,
+                                  completed_questions=[q.question for q in finding.question_results if q.status == 'draft'])
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
+                                            'checkpoint': save_question_checkpoint,
                                             'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
                                                 if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
                                             'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
-                    self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
-            run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
-            run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                    run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
+                    run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                    self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id,
+                              finding_ids=[f.subtopic_id for f in out['findings']], checkpoint=True)
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """수집 자료와 작성 후 초안을 기존 주장 추출·DB 비교 그래프로 각각 검사한다."""

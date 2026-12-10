@@ -41,7 +41,9 @@ def material(run):
 async def planning(backend, run):
     """다섯 AI가 전체 회의에서 의견을 공유하고 B가 계획을 작성한다."""
     team = runtime_for(backend, run)
-    discussion = await team.meeting('planning', {'request': run.request.request,
+    previous = next((m for m in reversed(run.meetings)
+                     if m.get('phase') == 'planning' and m.get('revision') == run.revision), None)
+    discussion = previous or await team.meeting('planning', {'request': run.request.request,
         'targets': [t.model_dump() for t in run.request.targets], 'feedback': run.feedback[-4:]})
     selected = await team.task('B', 'select_scope', lambda: backend._select_scope_tools(run),
                                {'request': run.request.request})
@@ -56,7 +58,11 @@ async def collecting(backend, run, selected):
     for aid, kind in [('C', 'numeric'), ('D', 'document')]:
         chosen = selected_for_kind(run, selected, kind)
         if not chosen:
-            backend.emit('research_skipped', agent_id=aid, task_kind=kind, reason='해당 담당자가 보완할 미완료 질문이나 수치 불일치가 없습니다.')
+            event_kind = ('completed_task_skipped' if run.request.mock_fault_test and
+                          run.agent_states.get(aid, {}).get('completed_tasks', 0) else 'research_skipped')
+            backend.emit(event_kind, agent_id=aid, task_kind=kind,
+                         reason='이미 완료한 조사 결과를 재사용합니다.' if event_kind == 'completed_task_skipped'
+                         else '해당 담당자가 보완할 미완료 질문이나 수치 불일치가 없습니다.')
             continue
         await team.task(aid, f'{kind}_research_round_{run.research_round}',
                         lambda: backend._collect_tools(run, chosen),
@@ -112,7 +118,10 @@ async def writing(backend, run):
 async def meeting(backend, run, stage):
     """다섯 명이 검증 결과를 공유하고 B가 승인 범위 내 보완 과제를 제안한다."""
     team = runtime_for(backend, run)
-    discussion = await team.meeting(stage, material(run))
+    previous = next((m for m in reversed(run.meetings)
+                     if m.get('phase') == stage and m.get('revision') == run.revision
+                     and m.get('research_round') == run.research_round), None)
+    discussion = previous or await team.meeting(stage, material(run))
     decision = await team.review('B', 'meeting_research_recommendations',
                                 {**material(run), 'discussion': discussion})
     return [Issue.model_validate(i) for i in decision['issues']]

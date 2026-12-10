@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 import time
 from collections.abc import Callable
@@ -84,15 +85,11 @@ class OfficeService:
 
     def emit(self, run: OfficeRun, kind: str, **payload):
         """각 이벤트에 수정 회차를 연결해 승인 후 재작업을 구분한다."""
-        self.store.event(run.run_id, kind, revision=run.revision, **payload)
         if payload.get('usage_snapshot'):
             for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens', 'by_role'):
                 if key in payload['usage_snapshot']:
                     run.usage[key] = payload['usage_snapshot'][key]
-        if kind in ('agent_message', 'agent_model_output', 'agent_task_completed',
-                    'agent_task_started', 'agent_task_failed', 'meeting_completed',
-                    'agent_turn_started', 'agent_turn_completed'):
-            self.store.save(run)
+        self.store.checkpoint(run, kind, revision=run.revision, **payload)
 
     def meeting(self, run: OfficeRun, stage: str, detail: str):
         """회의 안건·산출물 공유를 기록한다. 생성되지 않은 LLM 대화를 발화로 꾸미지 않는다."""
@@ -111,17 +108,62 @@ class OfficeService:
         run.usage['department_actions'] += 1
         task_id = f"{run.run_id}:r{run.revision}:a{run.usage['department_actions']}"
         leader, members, _ = DEPARTMENTS[department]
+        run.current_task = {'task_id': task_id, 'department': department, 'actor': leader,
+                             'assignees': members, 'work': work}
+        self.store.save(run)
         self.emit(run, 'task_started', task_id=task_id, department=department, actor=leader,
                   assignees=members, work=work, execution_type='department_model_and_tools')
         self.store.save(run)
-        try:
-            result = await function()
-        except BaseException as exc:
-            self.emit(run, 'task_failed', task_id=task_id, error_type=type(exc).__name__)
-            raise
+        retry_key = f"r{run.revision}:{department}:{work}"
+        attempt = run.retry_counts.get(retry_key, 0)
+        while True:
+            try:
+                result = await function()
+                if attempt:
+                    self.emit(run, 'retry_succeeded', task_id=task_id, attempts=attempt)
+                break
+            except Exception as exc:
+                if not self.is_transient(exc) or attempt >= 2:
+                    if self.is_transient(exc) and attempt >= 2:
+                        self.emit(run, 'retry_exhausted', task_id=task_id, attempts=attempt)
+                    self.emit(run, 'task_failed', task_id=task_id, error_type=type(exc).__name__,
+                              error_message=self.safe_error(str(exc)))
+                    raise
+                attempt += 1
+                run.retry_counts[retry_key] = attempt
+                delay = min(8.0, 0.5 * (2 ** (attempt - 1))) * random.uniform(0.8, 1.2)
+                retry_after = getattr(exc, 'retry_after', None)
+                if retry_after is not None:
+                    try:
+                        delay = max(delay, min(float(retry_after), 30.0))
+                    except (TypeError, ValueError):
+                        pass
+                self.emit(run, 'retry_scheduled', task_id=task_id, attempt=attempt, delay_seconds=round(delay, 2))
+                await asyncio.sleep(delay)
+                self.emit(run, 'retry_started', task_id=task_id, attempt=attempt)
+        run.completed_tasks.append(task_id)
+        run.current_task = None
         self.emit(run, 'task_completed', task_id=task_id, department=department, work=work)
-        self.store.save(run)
+        self.emit(run, 'checkpoint_saved', task_id=task_id, unit='department_action')
         return result
+
+    @staticmethod
+    def is_transient(exc: Exception) -> bool:
+        """네트워크·타임아웃·일시 제한만 자동 재시도 대상으로 본다."""
+        name = type(exc).__name__.lower()
+        text = str(exc).lower()
+        return isinstance(exc, (TimeoutError, ConnectionError, asyncio.TimeoutError)) or any(
+            token in name or token in text for token in
+            ('timeout', 'connection', 'ratelimit', 'rate_limit', 'serviceunavailable', 'temporarily unavailable',
+             'connection reset', 'network', 'http 502', 'http 503', 'http 504', 'http 429',
+             'database is locked', 'sqlite_busy', 'server disconnected'))
+
+    @staticmethod
+    def safe_error(message: str) -> str:
+        """로그·화면에 키와 토큰 형태의 민감 문자열이 남지 않게 한다."""
+        message = re.sub(r'(?i)(api[_ -]?key|token|authorization|password)(\s*[:=]\s*|\s+)[^\s,;]+', r'\1\2[REDACTED]', message)
+        message = re.sub(r'\b(sk-[A-Za-z0-9_-]{8,}|AIza[A-Za-z0-9_-]{20,})\b', '[REDACTED]', message)
+        return message[:1000]
 
     async def execute(self, run: OfficeRun, operation):
         """단계 실패에도 사용량을 저장하고 실행 종료 사유를 정규화한다."""
@@ -133,10 +175,20 @@ class OfficeService:
                 async with backend.session(run, lambda kind, **data: self.emit(run, kind, **data)):
                     await operation(backend)
         except Exception as exc:
-            exhausted = isinstance(exc, (OfficeLimit, TimeoutError)) or type(exc).__name__ == 'BudgetExceeded'
-            run.status = 'guard_failed' if isinstance(exc, GuardRejected) else 'budget_exhausted' if exhausted else 'failed'
-            run.error = {'code': type(exc).__name__, 'message':
-                         'Agent Guard 검증에 재실패했습니다. 검증 기록을 확인하고 요청이나 자료를 보완하세요.' if isinstance(exc, GuardRejected) else '설정된 실행 예산에 도달했습니다.' if exhausted else '부서 업무 실행에 실패했습니다. 서버의 설정·자료 상태를 확인하세요.'}
+            global_timeout = isinstance(exc, TimeoutError) and time.monotonic() - started >= remaining - 0.05
+            exhausted = isinstance(exc, OfficeLimit) or global_timeout or type(exc).__name__ == 'BudgetExceeded'
+            actionable = type(exc).__name__ in {'ModuleNotFoundError', 'ImportError', 'AuthenticationError',
+                'PermissionDeniedError', 'NotFoundError', 'ConfigurationError'} or any(
+                    token in str(exc).lower() for token in ('api key', 'unauthorized', 'billing', 'payment', 'module not found'))
+            run.resume_status = run.status
+            run.status = ('guard_failed' if isinstance(exc, GuardRejected) else 'budget_exhausted' if exhausted else
+                          'action_required' if actionable else 'interrupted' if self.is_transient(exc) else 'failed')
+            message = ('Agent Guard 검증에 재실패했습니다. 검증 기록을 확인하고 요청이나 자료를 보완하세요.' if isinstance(exc, GuardRejected)
+                       else '설정된 실행 예산에 도달했습니다.' if exhausted else self.safe_error(str(exc)) or '부서 업무 실행에 실패했습니다.')
+            run.error = {'code': type(exc).__name__, 'category': 'guard' if isinstance(exc, GuardRejected) else
+                         'budget' if exhausted else 'action_required' if actionable else
+                         'transient' if self.is_transient(exc) else 'runtime',
+                         'stage': run.current_stage, 'task': run.current_task, 'message': message}
             self.emit(run, 'execution_stopped', status=run.status, error=run.error)
         finally:
             for key in ('calls', 'input_tokens', 'output_tokens', 'total_tokens', 'by_role'):
@@ -177,6 +229,8 @@ class OfficeService:
 
     async def make_plan(self, run: OfficeRun):
         """전체 회의에서 제시할 계획 산출물을 생성한다."""
+        run.current_stage = 'planning'
+        self.store.save(run)
         async def operation(backend):
             self.meeting(run, 'planning', '요청·기업·기간·기준과 부서별 업무를 확인합니다.')
             async def build():
@@ -288,15 +342,35 @@ class OfficeService:
             self.require_current_organization(run)
             if run.request.mode == 'live' and not self.allow_live:
                 raise Conflict('실제 업무 실행을 허용한 서버 또는 CLI에서 진행하세요.')
+            resumed_from = None
+            if run.status in ('interrupted', 'action_required'):
+                resumed_from = run.resume_status or run.current_stage
+                if run.request.mode == 'mock' and run.request.mock_fault_test and not run.mock_fault_released:
+                    run.mock_fault_released = True
+                    self.emit(run, 'mock_fault_released', agent_id='D',
+                              injections=run.mock_fault_injection_count)
+                self.emit(run, 'resume_started', stage=resumed_from, task=run.current_task,
+                          completed_tasks=len(run.completed_tasks))
+                run.status = resumed_from if resumed_from in ('planning', 'researching', 'verifying', 'writing') else 'ready'
+                run.error = None
             if run.status == 'planning':
                 await self.make_plan(run)
                 return self.store.get(run_id)
-            if run.status not in ('ready', 'needs_revision'):
+            if run.status not in ('ready', 'needs_revision', 'researching', 'verifying', 'writing'):
                 raise Conflict(f'현재 상태({run.status})에서는 조사를 진행할 수 없습니다.')
+            run.current_stage = run.status if run.status in ('researching', 'verifying', 'writing') else 'researching'
+            run.status = 'ready'
+            self.store.save(run)
             async def operation(backend):
                 selected = {key: [s['id'] for s in plan['subtopics']] for key, plan in run.plans.items()}
+                resume_cycle = resumed_from in ('researching', 'verifying', 'writing') and run.research_round > 0
+                already_verified = resume_cycle and any(
+                    item.get('stage') == 'collection' and item.get('passed') and item.get('revision') == run.revision
+                    for item in run.guard_history)
                 async def collect():
-                    run.research_round += 1
+                    run.current_stage = 'researching'
+                    if not resume_cycle:
+                        run.research_round += 1
                     run.status = 'researching'
                     chosen = selected
                     if run.guard_retries.get(f'r{run.revision}:collection') and run.verification:
@@ -310,7 +384,8 @@ class OfficeService:
                             chosen = {key: list(dict.fromkeys(ids)) for key, ids in repair.items()}
                     await self.action(run, 'research', '재무 수치·설명 문서와 근거 수집', lambda: backend.collect(run, chosen))
                     run.status = 'verifying'
-                verification = await self.guarded(run, backend, 'collection', collect)
+                    self.store.save(run)
+                verification = (run.verification or Verification()) if already_verified else await self.guarded(run, backend, 'collection', collect)
                 # Guard② 통과 후 회의한다. 회의 제안 자체는 Guard 판정과 별도로 기록한다.
                 recommendations = [normalize_issue(run, i) for i in await backend.meeting(run, 'intermediate')]
                 verification.issues.extend(recommendations)
@@ -330,9 +405,15 @@ class OfficeService:
                     await self.guarded(run, backend, 'collection', collect)
                     await backend.meeting(run, 'intermediate_followup')
                 async def write():
+                    run.current_stage = 'writing'
                     run.status = 'writing'
-                    run.drafts = await self.action(run, 'writing', '검증된 자료로 보고서 작성·편집', lambda: backend.write(run))
+                    if not run.drafts or run.guard_retries.get(f'r{run.revision}:report', 0):
+                        run.drafts = await self.action(run, 'writing', '검증된 자료로 보고서 작성·편집', lambda: backend.write(run))
+                    else:
+                        self.emit(run, 'completed_task_skipped', task='report_draft', reason='저장된 보고서 초안을 재사용합니다.')
                     run.status = 'verifying'
+                    run.current_stage = 'verifying'
+                    self.store.save(run)
                 final = await self.guarded(run, backend, 'report', write)
                 # 해결되지 않은 회의 권고는 최종 결과에서 사라지지 않게 남긴다.
                 if not pending:
@@ -342,8 +423,10 @@ class OfficeService:
                 run.report = assemble(run)
                 self.store.write_report(run)
                 run.status = 'awaiting_final_approval'
+                run.current_stage = 'awaiting_final_approval'
                 self.emit(run, 'verification_result', stage='report', result=final.model_dump(mode='json'))
                 self.emit(run, 'approval_requested', stage='final', actor='A',
                           blocking=any(i.severity == 'blocking' for i in final.issues))
+                self.emit(run, 'resume_completed', stage='report') if resumed_from else None
             await self.execute(run, operation)
         return self.store.get(run_id)
