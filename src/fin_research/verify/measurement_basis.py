@@ -48,6 +48,28 @@ def result_loss(claim):
                 and alias and alias.key in ('operating_income','net_income'))
 
 
+def other_amount_matches(claim, value, unit, db_value):
+    """주장 원문에서, 추출한 숫자 말고 같은 단위로 적힌 다른 금액 중 DB 값과 일치하는 것이 있는지 본다.
+
+    예: '차감잔액 503,125백만원 … 장기차입금 300,000백만원'에서 503,125를 '장기차입금'으로 뽑은 경우.
+    원문이 틀린 것이 아니라 추출한 숫자의 기준(합계·차감 전 금액 등)이 다를 수 있다.
+    허용 오차는 기존 compare 규칙을 그대로 쓰고 넓히지 않는다.
+    """
+    from fin_research.verify.numbers import UNIT_SCALE, compare, normalize_unit, parse_number
+    canonical = normalize_unit(unit)
+    if canonical not in UNIT_SCALE or value is None:
+        return False
+    pattern = r'([△▲−-]?\d[\d,]*(?:\.\d+)?)\s*' + r'\s*'.join(map(re.escape, canonical))
+    for text in re.findall(pattern, claim.text):
+        number = parse_number(text)
+        if number is None or abs(number) == abs(value):
+            continue  # 추출한 숫자 자신은 건너뛴다
+        result = compare(text.lstrip('△▲−-'), canonical, abs(db_value))
+        if result is not None and result.label == 'match':
+            return True
+    return False
+
+
 def rounded_operand_difference(claim,current,previous,value):
     """명시된 두 반올림 입력의 차이와 같을 때만 정밀도 차이를 식별한다. 허용 오차를 넓히지 않는다."""
     from fin_research.verify.numbers import UNIT_SCALE,normalize_unit,decimal_places,parse_number

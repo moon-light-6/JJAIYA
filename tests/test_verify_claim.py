@@ -248,3 +248,33 @@ def test_revenue_change_is_compared_with_difference_not_prior_level():
     verdict=judge(claim('매출액',-2000,'억원',value_kind='change'),AccountStore(fetch=FakeFetch(rows)),CORP,YEAR,RCEPT)
     assert verdict.label=='match'
     assert verdict.db_value_won==-200000000000
+
+
+def _borrowing_store():
+    rows = [*ROWS, row("BS", "ifrs-full_LongtermBorrowings", "장기차입금", 300_000_000_000.0, 203_125_000_000.0, 50)]
+    return AccountStore(fetch=FakeFetch(rows))
+
+
+def test_mismatch_becomes_unclear_when_same_sentence_has_db_value():
+    """SK텔레콤 실행: '차감잔액 503,125'를 '장기차입금'으로 뽑았지만 같은 문장에 DB 값 300,000이 있다."""
+    text = ("총 장기차입금 차감잔액은 약 503,125백만원이며, 유동성 대체 차입금 203,125백만원을 "
+            "제외한 순장기차입금은 300,000백만원입니다.")
+    c = Claim(id="C1", text=text, item="장기차입금", value=503125, unit="백만원", year=2025,
+              scope="consolidated", period="current", page=3)
+    v = judge(c, _borrowing_store(), CORP, YEAR, RCEPT)
+    assert (v.label, v.reason_code) == ("unverifiable", "unclear_basis")
+    assert "DB 값(3,000억원)과 같은 다른 금액" in v.explanation
+
+
+def test_mismatch_stays_when_sentence_has_no_db_value():
+    c = Claim(id="C1", text="장기차입금은 503,125백만원입니다.", item="장기차입금", value=503125, unit="백만원",
+              year=2025, scope="consolidated", period="current", page=3)
+    assert judge(c, _borrowing_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_ratio_mismatch_is_not_relaxed_by_other_numbers():
+    # 부채비율 DB 값은 약 41.9%. 같은 문장의 41.9%가 있어도 비율은 이 예외를 쓰지 않는다
+    c = Claim(id="C1", text="부채비율은 60.0%로 전년 41.9%보다 높다.", item="부채비율", value=60.0, unit="%",
+              year=2025, scope="consolidated", period="current", page=3)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+

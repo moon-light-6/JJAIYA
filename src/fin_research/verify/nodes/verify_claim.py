@@ -260,6 +260,13 @@ def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         if rounded_operand_difference(claim,values[0].amount,previous.amount,value):
             return _verdict(claim,'unverifiable','원문에 명시된 반올림 당기·전기 값의 차이와는 같지만 정밀 계산값과 다릅니다. 계산 기준 확인이 필요합니다.',
                 notes,reason_code='unclear_basis',claim_value_won=result.claim_won,**common)
+    if result.label == 'mismatch' and not target.is_ratio and expression.operation == 'level':
+        from fin_research.verify.measurement_basis import other_amount_matches
+        if other_amount_matches(claim, value, unit, db_value):
+            return _verdict(claim, 'unverifiable',
+                f"원문 문장에 DB 값({format_won(db_value)})과 같은 다른 금액이 있습니다. "
+                "추출한 숫자가 다른 기준(합계·차감 전 금액 등)일 수 있어 기준 확인이 필요합니다.",
+                notes, reason_code='unclear_basis', claim_value_won=result.claim_won, **common)
     # ⑦ 일치 / 불일치
     db_text = format_value(db_value, target.is_ratio)
     claim_text = format_value(result.claim_won, target.is_ratio)
