@@ -36,3 +36,10 @@ tempCodeRunnerFile.py
 보고서.pdf
 결과.json
 생성보고서_*.md
+
+# google sheet 자동화 json
+google_sheets.export.json
+service-account*.json
+oauth_client*.json
+client_secret*.json
+.google_sheets_oauth_token.json
