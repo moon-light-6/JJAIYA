@@ -7,7 +7,8 @@
     python scripts/demo/demo.py --mode 1 --mock # 검색·루프 없이 흐름만 (빠르고 저렴)
 
 - 보고서 생성: 리서치 그래프(clarify → brief → researcher ×4 → supervisor)로 조사하고,
-  주제별 결과와 출처(S#)를 Markdown 보고서로 저장한다 (생성보고서_{기업}.md).
+  주제별 결과와 출처(S#)를 PDF 보고서로 저장한다 (생성보고서_{기업}.pdf).
+  PDF는 Chrome으로 인쇄하며, Chrome이 없으면 같은 이름의 .md로 대신 저장한다.
   검색 색인이 있는 기업만 됩니다: KB금융, SK텔레콤, NAVER, 이마트(XML), 삼성전자(PDF).
 - 보고서 검증: 프로젝트 루트의 보고서.pdf에서 숫자 주장을 뽑아 DART DB(Supabase)와 대조하고
   결과를 결과.json으로 저장한다. DB에 적재된 기업만 됩니다: KB금융, SK텔레콤, NAVER, 현대건설, 이마트.
@@ -34,6 +35,7 @@ import demo_verify  # noqa: E402
 from fin_research.evidence.registry import EvidenceRegistry  # noqa: E402
 from fin_research.verify.accounts import AccountStore  # noqa: E402
 from fin_research.llm.budget import Budget, BudgetExceeded  # noqa: E402
+from fin_research.report_pdf import PdfExportError, markdown_to_pdf  # noqa: E402
 
 REPORT_PDF = PROJECT_ROOT / "보고서.pdf"  # 검증은 이 파일만 받는다
 RESULT_JSON = PROJECT_ROOT / "결과.json"
@@ -143,11 +145,23 @@ async def run_generate(request: str, mock: bool, questions: int | None) -> int:
 
     # --mock 결과가 실제 보고서를 덮어쓰지 않게 이름을 나눈다
     suffix = "_mock" if mock else ""
-    path = PROJECT_ROOT / f"생성보고서_{state['brief'].company}{suffix}.md"
-    path.write_text(report_markdown(state, registry), encoding="utf-8")
+    name = f"생성보고서_{state['brief'].company}{suffix}"
+    path = save_report(report_markdown(state, registry), PROJECT_ROOT / f"{name}.pdf",
+                       title=f"{state['brief'].company} 재무 분석 보고서")
     print_usage(budget, started)
     print(f"\n보고서 저장: {path.relative_to(PROJECT_ROOT)}")
     return 0
+
+
+def save_report(markdown: str, pdf_path: Path, title: str) -> Path:
+    """PDF로 저장한다. PDF를 만들지 못하면 조사 결과를 잃지 않도록 같은 이름의 .md로 저장한다."""
+    try:
+        return markdown_to_pdf(markdown, pdf_path, title=title)
+    except PdfExportError as e:
+        fallback = pdf_path.with_suffix(".md")
+        fallback.write_text(markdown, encoding="utf-8")
+        print(f"  ⚠️ PDF 저장 실패 → Markdown으로 저장합니다: {e}")
+        return fallback
 
 
 # ─────────────────────────── 2. 보고서 검증 ───────────────────────────

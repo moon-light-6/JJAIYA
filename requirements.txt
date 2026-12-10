@@ -38,5 +38,8 @@ fastapi>=0.165.0
 python-multipart>=0.0.34
 uvicorn>=0.54.0
 
+# --- Report output (PDF는 설치된 Chrome으로 인쇄) ---
+markdown-it-py>=4.0.0
+
 # --- Test ---
 pytest

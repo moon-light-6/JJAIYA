@@ -36,6 +36,7 @@ tempCodeRunnerFile.py
 보고서.pdf
 결과.json
 생성보고서_*.md
+생성보고서_*.pdf
 
 # google sheet 자동화 json
 google_sheets.export.json
