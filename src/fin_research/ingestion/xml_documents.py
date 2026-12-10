@@ -19,6 +19,7 @@ from xml.etree import ElementTree
 from fin_research.ingestion.report_parser import (
     build_locations,
     compact_text,
+    escape_non_dart_tags,
     normalize_xml_text,
     normalized_label,
 )
@@ -41,6 +42,8 @@ TITLE_PARAGRAPH_MAX_LENGTH = 20
 
 # 사업보고서 본문에서 따옴표가 깨진 속성. 예: ENG="" KB Insurance Co., Ltd ""
 BROKEN_ATTRIBUTE = re.compile(r'(\s[A-Za-z_][\w.-]*)=""([^"<>]*)""')
+# 앞쪽만 겹친 따옴표: ENG=""Snow Corporation" (정상적인 빈 값 ENG="" VALIGN=…은 제외)
+HALF_BROKEN_ATTRIBUTE = re.compile(r'(\s[A-Za-z_][\w.-]*)=""(?=[^\s>/"])')
 # 'III. 재무에 관한 사항' 아래 본문 SECTION-2 제목 (번호 제외)
 BUSINESS_REPORT_SECTIONS = {
     "separate": ("재무제표", "재무제표주석"),
@@ -122,6 +125,25 @@ def repair_broken_attributes(xml_text: str) -> tuple[str, int]:
     return BROKEN_ATTRIBUTE.subn(r'\1="\2"', xml_text)
 
 
+def parse_dart_xml(source: str) -> tuple[ElementTree.Element, dict[str, int]]:
+    """OpenDART XML을 메모리에서 정규화해 읽는다. 원본 파일은 바꾸지 않는다.
+
+    1차: 예약문자·제어문자 정규화 + 깨진 속성 복구.
+    1차가 실패한 문서만 2차: DART 태그가 아닌 꺾쇠(<ACI 세미나>)와 앞쪽만 겹친 따옴표를 고쳐 다시 읽는다.
+    고친 개수는 통계로 남긴다. 2차도 실패하면 ElementTree.ParseError.
+    """
+    prepared, normalization = normalize_xml_text(source)
+    prepared, repaired = repair_broken_attributes(prepared)
+    stats = {**normalization, "repaired_broken_attributes": repaired,
+             "escaped_non_dart_tags": 0, "repaired_half_broken_attributes": 0}
+    try:
+        return ElementTree.fromstring(prepared), stats
+    except ElementTree.ParseError:
+        prepared, stats["escaped_non_dart_tags"] = escape_non_dart_tags(prepared)
+        prepared, stats["repaired_half_broken_attributes"] = HALF_BROKEN_ATTRIBUTE.subn(r'\1="', prepared)
+        return ElementTree.fromstring(prepared), stats
+
+
 def _read_scope_xml(
     zip_path: Path, scope: str
 ) -> tuple[str, ElementTree.Element, dict[str, int], str]:
@@ -141,11 +163,7 @@ def _read_scope_xml(
             if not filename.lower().endswith(".xml"):
                 continue
             try:
-                source = archive.read(filename).decode("utf-8")
-                prepared, normalization = normalize_xml_text(source)
-                prepared, repaired = repair_broken_attributes(prepared)
-                normalization = {**normalization, "repaired_broken_attributes": repaired}
-                root = ElementTree.fromstring(prepared)
+                root, normalization = parse_dart_xml(archive.read(filename).decode("utf-8"))
             except (UnicodeDecodeError, ElementTree.ParseError) as error:
                 # 사업보고서 본문의 비정상 표기는 선택할 감사보고서 판단을 막지 않는다.
                 parse_notes.append(f"{filename}: {error}")
@@ -281,9 +299,7 @@ def _research_context(zip_path, scope, selected_filename, selected_root, scan):
             if filename == selected_filename or not filename.lower().endswith(".xml"):
                 continue
             try:
-                prepared, _ = normalize_xml_text(archive.read(filename).decode("utf-8"))
-                prepared, _ = repair_broken_attributes(prepared)
-                root = ElementTree.fromstring(prepared)
+                root, _ = parse_dart_xml(archive.read(filename).decode("utf-8"))
                 name = root.find("DOCUMENT-NAME")
                 if name is not None and normalized_label(compact_text(name)) == BUSINESS_REPORT_NAME:
                     roots.append((filename, root))
