@@ -22,6 +22,22 @@ XML_CHUNK_FIELDS = {
 }
 
 
+NUMERIC_DOCUMENT_TYPES = ("xml_financial_statement", "xml_note")
+_AMOUNT_WORDS = ("얼마", "금액")
+# 감사의견·경영진 분석에 답이 있을 수 있는 표현
+_NARRATIVE_WORDS = ("감사", "내부통제", "내부회계", "경영진", "원인", "이유", "배경", "왜", "분석", "전망")
+
+
+def route_document_types(question: str) -> tuple[str, ...] | None:
+    """금액을 묻는 질문이면 검색할 문서 종류를 돌려주고, 아니면 None(전체 검색)."""
+
+    if any(word in question for word in _NARRATIVE_WORDS):
+        return None
+    if any(word in question for word in _AMOUNT_WORDS):
+        return NUMERIC_DOCUMENT_TYPES
+    return None
+
+
 def load_xml_chunk_documents(chunks_path: str | Path) -> list[Document]:
     """XML 청크 JSON을 LangChain Document 목록으로 바꾼다."""
 

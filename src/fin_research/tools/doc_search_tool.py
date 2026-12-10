@@ -98,12 +98,14 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         """PDF와 분리된 XML 전용 컬렉션 이름을 반환한다."""
         return self.target.xml_collection_name
 
-    def _filter(self, section=None):
-        """사업연도·연결 기준·문서 형식을 고정하고 선택한 섹션만 검색한다."""
+    def _filter(self, section=None, document_types=None):
+        """사업연도·연결 기준·문서 형식을 고정하고 선택한 섹션이나 문서 종류만 검색한다."""
         conditions = [{"source_format": "xml"}, {"fiscal_year": self.target.fiscal_year},
                       {"statement_scope": self.target.statement_scope}]
         if section:
             conditions.append({"section": section})
+        if document_types:
+            conditions.append({"document_type": {"$in": list(document_types)}})
         return {"$and": conditions}
 
     def _documents(self, where):
@@ -170,7 +172,7 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         if self.client is None and not (self.persist_directory / "chroma.sqlite3").is_file():
             raise FileNotFoundError("선택한 버전의 XML Chroma 색인이 없습니다. XML 파이프라인으로 먼저 색인하세요.")
         from fin_research.retrieval.chroma_retriever import create_chroma
-        from fin_research.retrieval.xml_retrieval import result_from_document
+        from fin_research.retrieval.xml_retrieval import result_from_document, route_document_types
         if self._vectorstore is None:
             self._vectorstore = (_remote_chroma(self.client, self.collection_name) if self.client is not None else create_chroma(self.persist_directory, self.collection_name))
         if self._vectorstore._collection.count() == 0 and self.client is None and self.client_provider:
@@ -183,10 +185,12 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         section = self.section
         if retry and not section and not any(word in question for word in ("감사", "내부통제", "내부회계", "경영진", "원인", "분석")):
             section = "연결재무제표 주석" if self.target.statement_scope == "consolidated" else "재무제표 주석"
-        where = self._filter(section)
+        # 섹션이 정해지지 않은 금액 질문은 재무제표·주석으로 좁힌다
+        document_types = None if section else route_document_types(question)
+        where = self._filter(section, document_types)
         count = min(top_k * 2, 20)
         hits = self._vectorstore.similarity_search_with_score(question, k=count, filter=where)
-        if retry and not hits and not self.section:
+        if (retry or document_types) and not hits and not self.section:
             where = self._filter()
             hits = self._vectorstore.similarity_search_with_score(question, k=count, filter=where)
         ranked = [[(document, float(distance)) for document, distance in hits]]
