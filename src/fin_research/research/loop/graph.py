@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from fin_research.progress import ProgressCallback, report_progress
 from fin_research.llm.budget import BudgetExceeded
+from fin_research.llm.client import model_label
 from fin_research.research.loop.evaluator import evaluate_evidence
 from fin_research.research.loop.executor import execute_search
 from fin_research.research.loop.findings import GroundedAnswer, generate_findings
@@ -82,7 +83,7 @@ def run_once(
     return {
         "question": question.strip(),
         "mode": "search_only" if search_only else "search_and_draft",
-        "model": getattr(model, "model_name", None),
+        "model": model_label(model),
         "stop_reason": "single_pass",
         "tool_calls": 1,
         "evidence_count": len(evidences),
@@ -315,8 +316,8 @@ def run_research_loop(
                     f"LLM 호출 {state['llm_calls']}회 · 누적 근거 {len(state['evidences'])}개")
     return {
         "question": state["question"], "mode": "iterative_research",
-        "model": getattr(findings_model, "model_name", None),
-        "evaluator_model": getattr(evaluator_model, "model_name", None),
+        "model": model_label(findings_model),
+        "evaluator_model": model_label(evaluator_model),
         "stop_reason": state["stop_reason"], "tool_calls": state["rounds"],
         "max_rounds": max_rounds, "llm_calls": state["llm_calls"],
         "evidence_count": len(state["evidences"]), "evidences": state["evidences"],

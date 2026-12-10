@@ -7,6 +7,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlglot import exp, parse_one
 
+from fin_research.llm.client import structured
 from fin_research.progress import ProgressCallback, report_progress
 from fin_research.storage.sql_store import (
     PostgresReadOnlyStore,
@@ -47,7 +48,7 @@ def generate_sql(question: str, model, *, progress: ProgressCallback | None = No
         ("system", PROMPT_PATH.read_text(encoding="utf-8")),
         ("human", "조회 요청\n{question}"),
     ])
-    chain = prompt | model.with_structured_output(SQLPlan, method="json_schema", strict=True)
+    chain = prompt | structured(model, SQLPlan)
     request = question.strip()
     for attempt in range(2):
         report_progress(progress, f"스키마를 바탕으로 SQL 생성 중 · 시도 {attempt + 1}/2")

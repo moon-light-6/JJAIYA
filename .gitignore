@@ -46,3 +46,9 @@ tempCodeRunnerFile.py
 **/oauth_client.json
 **/google_sheets.export.json
 **/my_config.json
+# google sheet 자동화 json
+google_sheets.export.json
+service-account*.json
+oauth_client*.json
+client_secret*.json
+.google_sheets_oauth_token.json
