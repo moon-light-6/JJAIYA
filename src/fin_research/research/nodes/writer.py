@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -16,7 +17,8 @@ from fin_research.companies import load_companies
 from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.outline import CONCLUSION_TITLE, SUMMARY_TITLE
 from fin_research.research.nodes.supervisor import latest_by_subtopic
-from fin_research.research.state import Brief, Finding, OutlineSection, ResearchState
+from fin_research.research.state import Brief, Finding, OutlineSection, ResearchNumber, ResearchState
+from fin_research.tools.financial_catalog import CATALOG
 from fin_research.research.text_checks import citations_in, numbers_in
 
 
@@ -109,6 +111,57 @@ def scope_section(brief: Brief, request: str | None, findings: list[Finding]) ->
     if brief.notes:
         lines.append("- 범위 한계:")
         lines += [f"  - {note}" for note in dict.fromkeys(brief.notes)]
+    return "\n".join(lines)
+
+
+# 재무제표 원문 (LLM 없음)
+
+STATEMENTS_TITLE = "재무제표 원문"
+# 표 순서와 제목. 조사 숫자의 statement_type(DART sj_div) 기준
+STATEMENT_ORDER = {"BS": "재무상태표", "IS": "손익계산서", "CIS": "포괄손익계산서", "CF": "현금흐름표"}
+
+
+def _won_text(value: str) -> str:
+    """원 단위 금액을 반올림·단위 변환 없이 쉼표만 넣는다. '310692584812.0' → '310,692,584,812'."""
+    amount = Decimal(value)
+    if amount == amount.to_integral_value():
+        amount = amount.quantize(Decimal(1))
+    return f"{amount:,f}"
+
+
+def statements_section(findings: list[Finding]) -> str:
+    """조사 때 DART DB에서 읽은 계정값(원)을 재무제표별 표로 옮긴다. 비율(%)은 계산값이라 넣지 않는다."""
+    numbers: dict[str, ResearchNumber] = {}
+    conflicts: list[str] = []
+    for finding in findings:
+        for result in finding.question_results:
+            for number in result.numbers:
+                if number.unit != "원":
+                    continue
+                first = numbers.setdefault(number.metric, number)
+                if first is not number and Decimal(first.value) != Decimal(number.value):
+                    conflicts.append(CATALOG.get(number.metric, {}).get("label", number.metric))
+    if not numbers:
+        return "DART 재무제표 DB에서 확인한 계정값이 없습니다."
+
+    context = next(iter(numbers.values())).context
+    scope = "연결" if context.scope == "consolidated" else "별도"
+    lines = [f"DART 재무제표 DB · {scope} · {context.year}년 사업보고서 (접수번호 {context.rcept_no}) · 단위: 원"]
+    groups: dict[str, list[ResearchNumber]] = {}
+    for number in numbers.values():
+        groups.setdefault(number.statement_type if number.statement_type in STATEMENT_ORDER else "", []).append(number)
+    for sj_div in [*STATEMENT_ORDER, ""]:
+        if sj_div not in groups:
+            continue
+        lines += ["", f"### {STATEMENT_ORDER.get(sj_div, '기타')}", "",
+                  f"| 계정 | {context.year}년 | DART 계정명 | 출처 |", "|---|---:|---|---|"]
+        for number in groups[sj_div]:
+            label = CATALOG.get(number.metric, {}).get("label", number.metric)
+            ids = ", ".join(dict.fromkeys(number.source_ids))
+            lines.append(f"| {label} | {_won_text(number.value)} | {number.account_name or '-'} | "
+                         f"{f'[{ids}]' if ids else '-'} |")
+    if conflicts:  # 같은 계정을 서로 다른 값으로 보고한 조사 결과가 있으면 숨기지 않는다
+        lines += ["", f"값이 서로 다른 조사 결과가 있어 먼저 확인한 값을 표시했습니다: {', '.join(dict.fromkeys(conflicts))}"]
     return "\n".join(lines)
 
 
@@ -210,7 +263,8 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
 
     # ③ 조립: outline 순서대로
     lines = [f"# {brief.company} 재무 분석 보고서 ({years})", "", f"## {SCOPE_TITLE}", "",
-             scope_section(brief, state.get("request"), list(latest.values()))]
+             scope_section(brief, state.get("request"), list(latest.values())),
+             "", f"## {STATEMENTS_TITLE}", "", statements_section(list(latest.values()))]
     for section in outline.sections:
         lines += ["", f"## {section.title}", "", written[section.title]]
     update: dict = {"report": "\n".join(lines) + "\n", "step": "writer"}

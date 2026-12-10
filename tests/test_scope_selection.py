@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from fin_research.research.nodes.brief import build_brief, load_template, select_template
 from fin_research.research.nodes.clarify import ClarifyExtraction, validate_request
 from fin_research.research.nodes.outline import build_outline
-from fin_research.research.nodes.writer import SCOPE_TITLE, scope_section, writer_node
+from fin_research.research.nodes.writer import SCOPE_TITLE, STATEMENTS_TITLE, scope_section, writer_node
 from fin_research.research.state import ClarifyResult, EvidenceRef, Finding
 
 
@@ -102,7 +102,8 @@ class WriterPlacementTest(unittest.TestCase):
         state["outline"] = build_outline(state)
         report = asyncio.run(writer_node(state, {"configurable": {}})).update["report"]
         headings = [line for line in report.splitlines() if line.startswith("#")]
-        self.assertEqual(headings[:3], ["# 주성엔지니어링 재무 분석 보고서 (2025년)", f"## {SCOPE_TITLE}", "## 요약"])
+        self.assertEqual(headings[:4], ["# 주성엔지니어링 재무 분석 보고서 (2025년)", f"## {SCOPE_TITLE}",
+                                        f"## {STATEMENTS_TITLE}", "## 요약"])
         self.assertIn("## 리스크", headings)
         self.assertNotIn("## 수익성", headings)
 
