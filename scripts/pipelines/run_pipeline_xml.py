@@ -35,6 +35,7 @@ from fin_research.retrieval.xml_retrieval import (
     load_xml_chunk_documents,
     load_xml_eval_dataset,
     result_from_document,
+    route_document_types,
 )
 from scripts.processing.build_xml_chunks import build_xml_chunks
 
@@ -84,7 +85,7 @@ def load_questions(dataset_path: Path, v2_path: Path | None) -> list[dict[str, A
 
 def evaluate_xml(questions: list[dict[str, Any]], chunks_path: Path, chroma_dir: Path, target: SearchTarget) -> dict[str, Any]:
     documents = load_xml_chunk_documents(chunks_path)
-    bm25 = build_bm25_retriever(documents, k=10)
+    bm25_by_types: dict[tuple[str, ...] | None, Any] = {}
     vectorstore = create_chroma(chroma_dir, target.xml_collection_name)
     if vectorstore._collection.count() != len(documents):
         raise ValueError("XML Chroma 청크 수가 입력 JSON과 다릅니다. --rebuild-index를 사용하세요.")
@@ -93,9 +94,14 @@ def evaluate_xml(questions: list[dict[str, Any]], chunks_path: Path, chroma_dir:
     details: dict[str, list[dict[str, Any]]] = {method: [] for method in methods}
     for item in questions:
         query = item["question"]
-        bm25_results = [result_from_document(document, rank) for rank, document in enumerate(bm25.invoke(query), start=1)]
-        chroma_results = [result_from_document(document, rank, distance=float(distance)) for rank, (document, distance) in enumerate(vectorstore.similarity_search_with_score(query, k=10), start=1)]
-        mmr_results = [result_from_document(document, rank) for rank, document in enumerate(vectorstore.max_marginal_relevance_search(query, k=5, fetch_k=20, lambda_mult=0.5), start=1)]
+        types = route_document_types(query)
+        where = {"document_type": {"$in": list(types)}} if types else None
+        if types not in bm25_by_types:
+            subset = [document for document in documents if not types or document.metadata["document_type"] in types]
+            bm25_by_types[types] = build_bm25_retriever(subset, k=10)
+        bm25_results = [result_from_document(document, rank) for rank, document in enumerate(bm25_by_types[types].invoke(query), start=1)]
+        chroma_results = [result_from_document(document, rank, distance=float(distance)) for rank, (document, distance) in enumerate(vectorstore.similarity_search_with_score(query, k=10, filter=where), start=1)]
+        mmr_results = [result_from_document(document, rank) for rank, document in enumerate(vectorstore.max_marginal_relevance_search(query, k=5, fetch_k=20, lambda_mult=0.5, filter=where), start=1)]
         all_results = {
             "bm25": bm25_results[:5],
             "chroma": chroma_results[:5],

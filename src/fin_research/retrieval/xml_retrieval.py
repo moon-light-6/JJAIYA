@@ -22,6 +22,31 @@ XML_CHUNK_FIELDS = {
 }
 
 
+NUMERIC_DOCUMENT_TYPES = ("xml_financial_statement", "xml_note")
+# 원인·전망·감사의견처럼 글로 된 설명을 묻는 질문. 주석은 조각 수가 많아 경영진 분석을 밀어내므로 넣지 않는다
+# (이 두 종류가 없는 예전 색인은 결과가 비어 전체 검색으로 넘어간다)
+NARRATIVE_DOCUMENT_TYPES = ("xml_management_analysis", "xml_audit_opinion")
+_AMOUNT_WORDS = ("얼마", "금액")
+# 감사의견·경영진 분석에 답이 있을 수 있는 표현 → 서술형 문서로 좁힌다
+_NARRATIVE_WORDS = ("감사", "내부통제", "내부회계", "경영진", "원인", "이유", "배경", "왜", "전망")
+# 서술형인지 금액인지 애매한 표현 → 전체 검색 ("재무 분석"처럼 흔히 쓰여 좁히지 않는다)
+_BROAD_WORDS = ("분석",)
+
+
+def route_document_types(question: str) -> tuple[str, ...] | None:
+    """질문에 맞는 검색 문서 종류를 돌려준다. 서술형 → 경영진 분석·감사의견·주석,
+    금액 → 재무제표·주석, 애매하면 None(전체 검색).
+    좁힌 검색 결과가 없으면 호출하는 쪽이 전체 검색으로 다시 찾는다."""
+
+    if any(word in question for word in _NARRATIVE_WORDS):
+        return NARRATIVE_DOCUMENT_TYPES
+    if any(word in question for word in _BROAD_WORDS):
+        return None
+    if any(word in question for word in _AMOUNT_WORDS):
+        return NUMERIC_DOCUMENT_TYPES
+    return None
+
+
 def load_xml_chunk_documents(chunks_path: str | Path) -> list[Document]:
     """XML 청크 JSON을 LangChain Document 목록으로 바꾼다."""
 

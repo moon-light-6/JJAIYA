@@ -71,7 +71,8 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
                 continue
             source_id = source_map[fact.id]
             numbers.append({"metric": fact.metric, "value": str(fact.value), "unit": fact.unit,
-                            "context": context.model_dump(), "source_ids": [source_id]})
+                            "context": context.model_dump(), "source_ids": [source_id],
+                            "account_name": fact.account_name, "statement_type": fact.statement_type})
             lines.append(f"{LABELS[fact.metric]}: {fact.value:,f}원 ({format_krw(fact.value)}) [{source_id}]")
             cited.append(source_id)
         for calculation in state["calculations"]:

@@ -25,13 +25,12 @@ from fin_research.llm.output_parser import OutputParseError, ainvoke_structured
 from fin_research.llm.router import get_llm_for_role
 from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.supervisor import dispatch
-from fin_research.research.state import Brief, ClarifyResult, ResearchState, SubTopic
+from fin_research.research.state import Brief, ClarifyResult, ResearchState, SubTopic, SubtopicId
 from fin_research.tools.financial_catalog import capabilities, canonical_metric, canonical_ratio, CATALOG
 
 TEMPLATE_PATH = PROJECT_ROOT / "configs" / "report_template.yaml"
 
-# report_template.yaml의 id와 같아야 한다 (load_template에서 검사)
-SubtopicId = Literal["profitability", "stability", "cashflow", "risk"]
+# report_template.yaml의 id와 같아야 한다 (load_template에서 검사). 정의는 state.SubtopicId
 
 
 class SubTopicDraft(BaseModel):
@@ -89,6 +88,13 @@ def load_template(path: Path = TEMPLATE_PATH) -> tuple[dict, ...]:
     return tuple(subtopics)
 
 
+def select_template(template: tuple[dict, ...], subtopic_ids: list[str]) -> tuple[dict, ...]:
+    """요청에서 한정한 하위 주제만 템플릿 순서대로 남긴다. 한정이 없거나 맞는 id가 없으면 전체."""
+    wanted = set(subtopic_ids or [])
+    selected = tuple(spec for spec in template if spec["id"] in wanted)
+    return selected or template
+
+
 def format_years(years: list[int]) -> str:
     """[2025] → '2025년', [2023, 2024, 2025] → '2023~2025년', [2023, 2025] → '2023·2025년'"""
     if not years:
@@ -117,9 +123,13 @@ def build_brief(
     draft: BriefDraft | None, clarify: ClarifyResult, template: tuple[dict, ...]
 ) -> Brief:
     """LLM 초안을 템플릿 순서·제목·필수 지표에 맞춰 조립. draft가 None이면 기본 질문만 사용."""
+    full_count = len(template)
+    template = select_template(template, clarify.subtopic_ids)
     company = clarify.company or ""
     years_text = format_years(clarify.years)
     notes = list(clarify.notes)
+    if len(template) < full_count:
+        notes.append(f"요청에 따라 {', '.join(s['title'] for s in template)} 항목만 조사합니다.")
 
     drafted: dict[str, SubTopicDraft] = {}
     for item in (draft.subtopics if draft else []):
@@ -207,7 +217,8 @@ async def brief_node(state: ResearchState, config: RunnableConfig) -> Command[Li
     llm = get_llm_for_role("brief", budget=get_budget(config))
     messages = [
         SystemMessage(load_prompt("brief")),
-        HumanMessage(f"조사 조건과 하위 주제 템플릿:\n{_brief_input(clarify, template)}"),
+        # '~만' 요청이면 LLM에도 그 주제만 보여 준다 (build_brief도 같은 기준으로 거른다)
+        HumanMessage(f"조사 조건과 하위 주제 템플릿:\n{_brief_input(clarify, select_template(template, clarify.subtopic_ids))}"),
     ]
 
     errors: list[str] = []
