@@ -17,6 +17,21 @@ class GuardRejected(RuntimeError):
     """한 번 보완 후에도 오류가 남으면 다음 단계 실행과 승인을 막는다."""
 
 
+# Python 검사가 같은 회차에 직접 판정하는 항목. E가 같은 코드를 적어도 기준은 Python 결과다.
+# E가 이 코드를 막음으로 적으면 이전 회차 기록을 옮긴 것일 수 있어, 화면에는 남기되 통과 여부에 쓰지 않는다.
+PYTHON_OWNED_CODES = frozenset({
+    'verification_error', 'no_numeric_verdict', 'claims_incomplete', 'required_verification_missing',
+    'research_incomplete', 'semantic_review_required', 'source_review_partial', 'verification_scope_partial',
+    'no_usable_result', 'missing_result', 'missing_draft', 'unplanned_result', 'plan_targets', 'invalid_plan',
+    'invalid_stage_output', 'invalid_evidence_reference', 'unknown_evidence', 'context_mismatch',
+    'fact_mismatch', 'fact_context_mismatch', 'fact_invalid_value', 'fact_missing_data',
+    'fact_source_missing', 'fact_source_mismatch'})
+
+
+def python_owned(code: str) -> bool:
+    return code in PYTHON_OWNED_CODES or code.startswith('verdict_')
+
+
 def plan_checks(run) -> Verification:
     """계획의 형식·기업·연도·기준·공시 범위와 실행할 질문을 검사한다."""
     result = Verification()
@@ -82,6 +97,8 @@ def record(run, stage, result, emit) -> list[Issue]:
     python_issues = list(result.issues)
     llm = result.details.get('guard_llm')
     llm_issues = [normalize_issue(run, Issue.model_validate(i), stage) for i in (llm or {}).get('issues', [])]
+    llm_issues = [i.model_copy(update={'severity': 'warning', 'retryable': False}) if python_owned(i.code) else i
+                  for i in llm_issues]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
     def blocks(issue):

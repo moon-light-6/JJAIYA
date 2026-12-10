@@ -116,8 +116,12 @@ async def verifying(backend, run, final):
                              {'drafts': run.drafts if final else {}, 'approved_plans': run.plans})
     result.issues.extend(audit_links(run))
     if run.request.agent_guard_enabled:
-        data = {**material(run), 'drafts': run.drafts if final else {},
-                'numeric_verification': result.model_dump(mode='json'),
+        base = material(run)
+        data = {**base, 'drafts': run.drafts if final else {},
+                # 이번 회차 판정은 numeric_verification뿐이다. 재시도 중이면 run.verification은 이전 회차 결과다.
+                'verification': None,
+                'previous_round_verification': base['verification'],
+                'numeric_verification': brief_verification(result),
                 'non_searchable_issue_codes': sorted(NON_SEARCH_CODES),
                 'document_retryable_topics': selected_for_kind(run,
                     {key: [f['subtopic_id'] for f in items] for key, items in run.findings.items()}, 'document'),
@@ -128,7 +132,9 @@ async def verifying(backend, run, final):
                     '기준 불명확 unclear_basis, 해석 검토 review_required로 구분한다. subject에 해당 항목명을 적는다. '
                     '검증 불가를 숫자가 틀렸다는 의미로 표현하거나 검증 완료로 바꾸지 않는다. '
                     '선택 설명 질문이 미완료라는 이유만으로 실제 오류라고 판정하지 않는다. '
-                    '표 헤더·단위·열 의미를 확인하지 못하면 원문 오류로 단정하지 않고 기준 불명확으로 남긴다.',
+                    '표 헤더·단위·열 의미를 확인하지 못하면 원문 오류로 단정하지 않고 기준 불명확으로 남긴다. '
+                    'numeric_verification만 이번 회차 결과다. previous_round_verification과 human_feedback의 '
+                    '보완 요청은 이전 회차 기록이므로 이번 결과에 없는 오류를 issues로 옮기지 않는다.',
                 'required_research_topics':run.request.required_research_topics,
                 'required_verification_items':run.request.required_verification_items}
         review = await team.review('E', 'guard_report' if final else 'guard_collection', data)
