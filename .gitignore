@@ -1,0 +1,26 @@
+# 비밀키: 절대 올리지 않는다
+.env
+.env.*
+!.env.example
+google_sheets.export.json
+service-account*.json
+oauth_client*.json
+client_secret*.json
+.google_sheets_oauth_token.json
+sheet_inbox/
+.sheets_state/
+
+# 실행 산출물
+logs/
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest-tmp/
+
+# 개인 환경(절대경로 포함)
+.claude/
+
+# 가상 환경
+.venv/
+venv/
+.DS_Store

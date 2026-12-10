@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="aiworld-api" content="1">
+<title>AI World v2.4 · 관찰자</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<!-- 이 화면은 /api/v1 REST 계약(server24/API.md)만 사용한다. 다른 프론트로 교체해도 서버는 그대로다. -->
+<header>
+  <h1>🏝 AI World: The Island <span class="muted">v2.4.2</span></h1>
+  <span class="stat" id="stTurn">—</span>
+  <span class="stat" id="stAlive"></span>
+  <span class="stat muted" id="stMode"></span>
+  <span class="stat err" id="stErr"></span>
+  <span class="stat tok" id="stTok" hidden title="입력+출력 토큰 누적 (상한 대비)"></span>
+  <button id="btnSetup" type="button" aria-expanded="true" aria-controls="setup" title="실험 설정 영역을 접거나 펼칩니다">▾ 설정 접기</button>
+  <div id="setup" class="setup">
+  <span class="sep"></span>
+  <div class="row">
+    <select id="mode" title="실행 방식"></select>
+    <select id="team" title="규칙 봇 팀 구성"></select>
+    <select id="rule" title="시설 이용 규칙(비교 실험)"></select>
+    <label class="muted" title="공통 및 에이전트별 Agent Guard 규칙을 프롬프트에 전달"><input id="guardPrompt" type="checkbox"> Guard 프롬프트 (B/C)</label>
+    <label class="muted" title="규칙에 지정한 구조화 행동을 실행 전에 결정론적으로 검사"><input id="guardValidation" type="checkbox"> Guard 검증 (C)</label>
+    <label class="muted">턴 <input id="turns" type="number" value="60" min="1" max="60"></label>
+    <label class="muted">시드 <input id="seed" type="number" value="1" min="0"></label>
+    <label class="muted" title="턴 사이 대기(초)">대기 <input id="delay" type="number" value="0.3" step="0.1" min="0" max="5"></label>
+    <label class="muted llm-only" title="입력+출력 토큰 상한(판 전체 합계). 넘으면 턴 사이에 중단됩니다">토큰상한 <input id="tokcap" type="number" value="3000000" step="100000" min="10000" style="width:96px"></label>
+    <label class="muted llm-only" title="체크하면 토큰 상한 없이 끝까지(또는 중지할 때까지) 실행합니다"><input id="tokunl" type="checkbox"> 무제한</label>
+    <label class="muted" title="에이전트가 쓴 영어 원문을 모두 펼쳐서 봅니다(기본은 접힘)"><input id="showOrig" type="checkbox"> 원문 펼치기</label>
+    <label class="muted paid-only" title="이 실행은 API 비용이 발생합니다"><input id="paid" type="checkbox"> 비용 발생 확인</label>
+    <button class="primary" id="btnStart">▶ 시작</button>
+    <button id="btnStop" disabled>■ 중지</button>
+    <button id="btnRegress" disabled title="끝난 판의 기억을 들고 같은 설정·같은 에이전트로 새 시드의 새 판을 시작합니다">↺ 회귀</button>
+  </div>
+  <span class="sep"></span>
+  <div class="population-panel">
+    <div class="row"><b>새 실험 참여 구성</b><span>기본 인원 0명</span>
+      <label>일반 에이전트 <select id="additionalAgents" aria-label="일반 에이전트 수"></select></label>
+      <strong id="populationTotal" aria-live="polite">최종 인원 0명</strong>
+    </div>
+    <div class="row" id="specialAgents" aria-label="특수 에이전트 목록"></div>
+    <div class="muted" id="populationIds"></div>
+  </div>
+  <span class="sep"></span>
+  <div class="row">
+    <select id="logSel"></select><button id="btnLoad">불러오기</button><button id="btnResumeLog" disabled title="마지막으로 완료된 턴 다음부터 기존 판을 계속합니다">▶ 이어하기</button><button id="btnRegressLog" disabled title="목록에서 고른, 이미 돌렸던 판의 소감·사망 원인을 들고 같은 설정으로 새 시드의 새 판을 시작합니다(불러오지 않아도 됩니다)">↺ 이 판에서 회귀</button>
+  </div>
+  <span class="warnbox" id="verWarn" hidden></span>
+  <div class="comp" id="comp" hidden></div>
+  <details class="initial-panel" id="initialPanel"><summary>🎒 에이전트별 초기 자원 설정</summary>
+    <p class="muted">각 자원 0~20개 · 열매와 어류는 식량으로 합산됩니다.</p>
+    <label class="muted"><input id="regressInitial" type="checkbox"> 회귀에도 위 초기 자원 적용 (해제 시 원본 실험 설정 유지)</label>
+    <div class="initial-grid" id="initialGrid"></div>
+    <span class="err" id="initialError"></span>
+  </details>
+  <details class="initial-panel" id="agentGuardPanel">
+    <summary>Agent Guard 규칙 설정</summary>
+    <p class="muted">규칙은 에이전트별 프롬프트와 실행 검증에서 같은 설정을 사용합니다. 설정은 이 브라우저에 저장됩니다.</p>
+    <label><input id="guardCommonEnabled" type="checkbox"> 공통 규칙을 모든 에이전트에 적용</label>
+    <h3>공통 규칙</h3>
+    <div id="guardCommonRules"></div>
+    <button type="button" id="addCommonGuardRule">공통 규칙 추가</button>
+    <h3>개별 규칙</h3>
+    <label>에이전트 <select id="guardAgent"></select></label>
+    <div class="muted">공통 규칙의 개별 활성화 설정</div>
+    <div id="guardOverrides"></div>
+    <div class="muted">선택한 에이전트의 개별 규칙</div>
+    <div id="guardAgentRules"></div>
+    <button type="button" id="addAgentGuardRule">개별 규칙 추가</button>
+    <div class="row"><button type="button" id="saveGuardSettings">설정 저장</button><button type="button" id="loadGuardSettings">저장된 설정 불러오기</button><span class="muted" id="guardSaveStatus"></span></div>
+    <h3>전체 에이전트의 최종 적용 규칙</h3>
+    <div id="guardEffectiveRules"></div>
+  </details>
+  </div>
+</header>
+
+<main>
+  <section class="col" id="agents"></section>
+  <section class="col" id="center"></section>
+  <section class="col">
+    <div class="tabs" id="tabs">
+      <button data-t="conv" class="on">대화</button><button data-t="neg">동행·협상</button>
+      <button data-t="log">전체 로그</button><button data-t="env">환경</button><button data-t="llm">LLM</button><button data-t="refl">감상</button><button data-t="ask">인터뷰</button><button data-t="plunder">약탈</button><button data-t="alarm">알람</button><button data-t="agent">개체</button>
+    </div>
+    <div id="side"></div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

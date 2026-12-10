@@ -1,0 +1,8 @@
+{
+  "schema": "team_v1",
+  "spreadsheet_id": "1VJaUa8YJTDt2fMAm0dDFCpNgxZYw-LesaC5PuC2h61o",
+  "auth_mode": "oauth_desktop",
+  "oauth_client_file": "oauth_client.json",
+  "oauth_token_file": ".google_sheets_oauth_token.json",
+  "tool_count_basis": "success_events"
+}
