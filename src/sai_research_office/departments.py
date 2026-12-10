@@ -15,6 +15,45 @@ def runtime_for(backend, run):
     return runtime
 
 
+# AI 발언 입력에는 원문 위치(sources)를 넣지 않는다. 같은 근거가 source_cards에 원문과 함께 한 번 들어간다.
+# 검색 기록·시도 기록·재질문 문구는 조사 도구 내부 상태라 발언 판단에 필요 없다.
+MEETING_OMIT = frozenset({'sources', 'search_memory', 'attempts', 'component_status', 'retry_question'})
+
+
+def brief_finding(finding: dict) -> dict:
+    """요약·숫자·설명·근거 ID·한계는 남기고 중복·내부 기록만 뺀 사본을 만든다."""
+    out = {k: v for k, v in finding.items() if k not in MEETING_OMIT}
+    if 'question_results' in finding:
+        out['question_results'] = [{k: v for k, v in q.items() if k not in MEETING_OMIT}
+                                   for q in finding.get('question_results') or []]
+    return out
+
+
+def brief_verification(verification: Verification | None) -> dict | None:
+    """issues 전체와 일치하지 않은 판정만 남기고, 일치한 판정은 개수만 남긴다.
+
+    전체 결과는 run.verification과 화면 기록에 그대로 남는다. 줄어드는 것은 AI가 읽는 입력뿐이다.
+    """
+    if verification is None:
+        return None
+    details = {}
+    for key, value in verification.details.items():
+        if isinstance(value, dict) and 'verdicts' in value:
+            claims = {c['id']: c for c in value.get('claims') or []}
+            verdicts = value.get('verdicts') or []
+            details[key] = {
+                'summary': value.get('summary'), 'coverage': value.get('coverage'),
+                'errors': value.get('errors') or [], 'warnings': value.get('warnings') or [],
+                'not_matched': [{'claim_id': v['claim_id'], 'item': claims.get(v['claim_id'], {}).get('item'),
+                                 'text': claims.get(v['claim_id'], {}).get('text'), 'label': v['label'],
+                                 'reason_code': v.get('reason_code'), 'explanation': v.get('explanation')}
+                                for v in verdicts if v['label'] != 'match'],
+                'matched_count': sum(v['label'] == 'match' for v in verdicts)}
+        elif not isinstance(value, (dict, list)):
+            details[key] = value  # 모의 실행 표시 같은 짧은 값
+    return {'issues': [i.model_dump(mode='json') for i in verification.issues], 'details': details}
+
+
 def material(run):
     """실제 산출물과 인용된 원문을 전달하며 전달 범위가 잘린 경우 명시한다."""
     cards, clipped = [], False
@@ -31,9 +70,10 @@ def material(run):
                           'table_layout_version':item.get('table_layout_version'),
                           'table_structure_hash':item.get('table_structure_hash'),
                           'text': text[:5000], 'truncated': len(text) > 5000})
-    return {'plans': run.plans, 'findings': run.findings, 'source_cards': cards,
+    return {'plans': run.plans, 'source_cards': cards,
+            'findings': {key: [brief_finding(f) for f in items] for key, items in run.findings.items()},
             'fact_ledger':run.fact_ledger,'note_facts':run.note_facts,
-            'verification': run.verification.model_dump(mode='json') if run.verification else None,
+            'verification': brief_verification(run.verification),
             'source_text_truncated': clipped, 'human_feedback': run.feedback[-4:],
             'department_reports': run.department_reports[-4:]}
 
