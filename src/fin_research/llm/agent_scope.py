@@ -19,6 +19,17 @@ class AgentScope:
 
 
 CURRENT_AGENT: ContextVar[AgentScope | None] = ContextVar('research_office_agent', default=None)
+MODEL_OPTIONS: ContextVar[dict | None] = ContextVar('research_model_options', default=None)
+
+
+@contextmanager
+def model_options(options):
+    """비교 실험의 공통 생성 설정을 실행 문맥에만 적용하고 종료 후 복원한다."""
+    token = MODEL_OPTIONS.set(dict(options))
+    try:
+        yield
+    finally:
+        MODEL_OPTIONS.reset(token)
 
 
 @contextmanager

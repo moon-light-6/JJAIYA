@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from contextvars import ContextVar
 from typing import TypeVar
 
 from langchain_core.language_models import BaseChatModel
@@ -24,6 +25,14 @@ T = TypeVar("T", bound=BaseModel)
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 _PREVIEW_LEN = 200
 _MAX_ERROR_ITEMS = 10
+PARSE_OBSERVER: ContextVar = ContextVar('structured_parse_observer', default=None)
+
+
+def _notify_parse_failure(schema, attempt, retry):
+    """비교 실행에서만 형식 교정 횟수를 관찰하며 원문·민감정보는 이벤트에 넣지 않는다."""
+    observer = PARSE_OBSERVER.get()
+    if observer:
+        observer(schema.__name__, attempt, retry)
 
 
 class OutputParseError(ValueError):
@@ -142,6 +151,7 @@ def invoke_structured(
         try:
             return parse_output(raw, schema)
         except OutputParseError as e:
+            _notify_parse_failure(schema, _ + 1, _ + 1 < attempts)
             last_error = e
             msgs += [AIMessage(raw), HumanMessage(_retry_message(e))]
 
@@ -165,6 +175,7 @@ async def ainvoke_structured(
         try:
             return parse_output(raw, schema)
         except OutputParseError as e:
+            _notify_parse_failure(schema, _ + 1, _ + 1 < attempts)
             last_error = e
             msgs += [AIMessage(raw), HumanMessage(_retry_message(e))]
 

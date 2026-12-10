@@ -42,11 +42,13 @@ class OfficeRequest(Contract):
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
-    max_total_tokens: int = Field(default=500000, ge=1, le=10000000)
+    max_total_tokens: int = Field(default=1200000, ge=1, le=10000000)
     max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
     meeting_followups: int = Field(default=4, ge=0, le=12)
+    required_verification_items: list[str] = Field(default_factory=list,
+        description='반드시 검증되어야 하는 항목명. 자료 부족·미지원이어도 이 항목은 최종 진행을 차단한다')
 
     @model_validator(mode="after")
     def valid_agents(self):
@@ -88,6 +90,8 @@ class Issue(Contract):
     target_key: str = ""
     subtopic_ids: list[str] = Field(default_factory=list)
     retryable: bool = False
+    category: Literal['unspecified','actual_error','missing_data','unsupported','unclear_basis','review_required'] = 'unspecified'
+    subject: str = ''
 
 
 class Verification(Contract):
@@ -118,6 +122,8 @@ class OfficeRun(Contract):
     plans: dict[str, dict] = Field(default_factory=dict)
     findings: dict[str, list[dict]] = Field(default_factory=dict)
     evidences: dict[str, list[dict]] = Field(default_factory=dict)
+    fact_ledger: dict[str, list[dict]] = Field(default_factory=dict)
+    note_facts: dict[str, list[dict]] = Field(default_factory=dict)
     verification: Verification | None = None
     verification_history: list[dict] = Field(default_factory=list)
     drafts: dict[str, str] = Field(default_factory=dict)

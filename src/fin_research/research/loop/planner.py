@@ -17,6 +17,8 @@ class ResearchPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["ready", "needs_clarification"]
     metrics: list[Metric] = Field(max_length=len(CATALOG))
+    account_items: list[str] = Field(default_factory=list,max_length=20,
+        description='지원 목록 밖의 실제 DB 계정명 또는 표준 계정 ID. 정확한 이름만 조회하며 추정 매칭하지 않는다')
     ratios: list[RatioName] = Field(max_length=4)
     document_question: str | None
     reason: str = Field(min_length=1)
@@ -29,7 +31,9 @@ class ResearchPlan(BaseModel):
             raise ValueError("조사 지표나 계산이 중복되었습니다.")
         if self.document_question is not None and not self.document_question.strip():
             raise ValueError("설명 검색 질문은 비어 있을 수 없습니다.")
-        has_actions = bool(self.metrics or self.ratios or self.document_question)
+        if any(not name.strip() or len(name)>200 for name in self.account_items) or len(set(self.account_items))!=len(self.account_items):
+            raise ValueError('DB 계정명은 비어 있지 않은 중복 없는 이름이어야 합니다.')
+        has_actions = bool(self.metrics or self.account_items or self.ratios or self.document_question)
         if self.status == "ready" and not has_actions:
             raise ValueError("실행할 조사가 없습니다.")
         if self.status == "needs_clarification" and has_actions:

@@ -19,7 +19,7 @@ def route_plan(plan: ResearchPlan) -> ToolRoute:
     """SQL → 계산 → 설명 검색 순서로 실행하며 계산 입력은 코드가 결정한다."""
     if plan.status != "ready":
         return ToolRoute([], [], False)
-    metrics = list(plan.metrics)
+    metrics = list(plan.metrics)+['account:'+name for name in plan.account_items]
     for name in plan.ratios:
         for metric in RATIO_INPUTS[name]:
             if metric not in metrics:

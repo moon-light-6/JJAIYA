@@ -10,6 +10,7 @@ from .backends import make_backend
 from .models import Decision, HumanContribution, Issue, OfficeRequest, OfficeRun, Verification, now
 from .organization import AGENT_IDS, DEPARTMENTS, organization
 from .guard import GuardRejected
+from .retry_policy import pending_finding, normalize_issue
 from .store import Conflict, RunStore
 
 
@@ -34,7 +35,7 @@ def audit_links(run: OfficeRun) -> list[Issue]:
             if f['status'] != 'draft':
                 issues.append(Issue(code='research_incomplete', target_key=target.key,
                                     subtopic_ids=[f['subtopic_id']], detail=f"{f['subtopic_id']}: {f['status']}",
-                                    retryable=f.get('retryable', True)))
+                                    retryable=pending_finding(f)))
             cited = set(f.get('evidence_ids', [])) | set(re.findall(r'\bS[1-9]\d*\b', f.get('summary', '')))
             if cited - known:
                 issues.append(Issue(code='unknown_evidence', severity='blocking', target_key=target.key,
@@ -256,7 +257,12 @@ class OfficeService:
                 await operation()
                 result = await self.action(run, 'verification', f'Agent Guard: {stage}',
                                            lambda: inspect(backend, run, stage))
-            except (ValidationError, OrganizationPermissionError):
+            except OrganizationPermissionError as exc:
+                from .agents import AgentReferenceError
+                result = Verification(issues=[Issue(
+                    code='invalid_evidence_reference' if isinstance(exc, AgentReferenceError) else 'invalid_permission',
+                    severity='blocking', detail=str(exc))])
+            except ValidationError:
                 # 형식·권한 오류는 보완 대상이며 네트워크·DB 장애는 일반 실패로 구분한다.
                 result = Verification(issues=[Issue(code='invalid_stage_output', severity='blocking',
                                       detail='업무 산출물의 형식·권한·출처 식별자 검증에 실패했습니다.')])
@@ -296,7 +302,7 @@ class OfficeService:
                     if run.guard_retries.get(f'r{run.revision}:collection') and run.verification:
                         repair = {}
                         for issue in run.verification.issues:
-                            if issue.target_key in selected and issue.subtopic_ids:
+                            if issue.retryable and issue.target_key in selected and issue.subtopic_ids:
                                 ids = [topic for topic in issue.subtopic_ids if topic in selected[issue.target_key]]
                                 if ids:
                                     repair.setdefault(issue.target_key, []).extend(ids)
@@ -306,7 +312,7 @@ class OfficeService:
                     run.status = 'verifying'
                 verification = await self.guarded(run, backend, 'collection', collect)
                 # Guard② 통과 후 회의한다. 회의 제안 자체는 Guard 판정과 별도로 기록한다.
-                recommendations = await backend.meeting(run, 'intermediate')
+                recommendations = [normalize_issue(run, i) for i in await backend.meeting(run, 'intermediate')]
                 verification.issues.extend(recommendations)
                 run.verification = verification
                 pending = {}

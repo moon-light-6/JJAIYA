@@ -7,7 +7,7 @@
 <p id="health" class="notice"></p><p id="error" class="error" role="alert"></p>
 <section><h2>분석 요청</h2><label for="request">조사 목적</label><textarea id="request">서진시스템의 2025년 연결 기준 수익성과 재무 상태를 조사해줘.</textarea>
 <label for="targets">분석 대상 (JSON 배열 · 여러 기업 지정 가능)</label><textarea id="targets" style="min-height:130px">[{"company":"서진시스템","corp_code":"00838005","fiscal_year":2025,"scope":"consolidated","rcept_no":"20260323001543"}]</textarea>
-<div class="inline"><div><label for="mode">실행 모드</label><select id="mode"><option value="mock">모의 실행 · 실제 기업 분석 아님</option value="live">실제 실행 · API 비용 발생</option></select></div><div><label for="actor">사람 총괄 이름</label><input id="actor" placeholder="승인하는 사람의 이름"></div></div>
+<div class="inline"><div><label for="mode">실행 모드</label><select id="mode"><option value="mock">모의 실행 · 실제 기업 분석 아님</option><option value="live">실제 실행 · API 비용 발생</option></select></div><div><label for="actor">사람 총괄 이름</label><input id="actor" placeholder="승인하는 사람의 이름"></div></div>
 <h3>AI별 모델 배정</h3><div id="agent-models" class="grid"></div>
 <p>각 AI가 사용할 모델을 선택하세요. GPT 선택 시 B·E·F는 상위 모델, 나머지는 경량 모델을 사용합니다. 실제 모델은 서버 설정을 따릅니다. A는 사람 총괄입니다. 실제 모드에서는 선택한 공급자의 API 키와 호출 비용이 필요합니다.</p>
 <label class="check"><input type="checkbox" id="guard-enabled" checked>추가 LLM Agent Guard 사용 (기본 형식·권한·수치 검사는 항상 유지)</label>

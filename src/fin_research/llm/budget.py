@@ -14,6 +14,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import defaultdict
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,9 @@ from typing import Any
 import yaml
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.outputs import LLMResult
+
+# 비교 실행에서만 오류 종류를 관측한다. 원문 메시지와 API 키는 전달하지 않는다.
+CALL_ERROR_OBSERVER: ContextVar = ContextVar('llm_call_error_observer', default=None)
 
 from fin_research.llm.client import PROJECT_ROOT
 
@@ -160,6 +164,12 @@ class BudgetCallbackHandler(BaseCallbackHandler):
             input_tokens=usage.get("input_tokens", 0),
             output_tokens=usage.get("output_tokens", 0),
         )
+
+    def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
+        """실패한 모델 요청을 비교 실행기에 알린다. SDK 내부 재시도는 별도 요청으로 세지 않는다."""
+        observer = CALL_ERROR_OBSERVER.get()
+        if observer is not None:
+            observer(self.role, type(error).__name__)
 
 
 if __name__ == "__main__":

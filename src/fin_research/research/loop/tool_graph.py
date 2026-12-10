@@ -51,7 +51,7 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
         evidences.append({
             "evidence_id": identifier, "chunk_id": fact.id,
             "source_file": "fin.dart_financial_accounts", "pdf_page": None,
-            "text": f"{fact.context.year}년 {LABELS[fact.metric]}: {fact.value}원",
+            "text": f"{fact.context.year}년 {LABELS.get(fact.metric,fact.account_name or fact.metric)}: {fact.value}원",
             "metadata": {**fact.context.model_dump(), "account_id": fact.account_id,
                          "account_name": fact.account_name, "source": "PostgreSQL/OpenDART fnlttSinglAcntAll",
                          "source_url": f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={context.rcept_no}"},
@@ -67,13 +67,13 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
     plan = state["plan"]
     if plan is not None:
         for fact in state["facts"]:
-            if fact.metric not in plan.metrics or fact.context.year != context.year:
+            if fact.metric not in list(plan.metrics)+['account:'+name for name in plan.account_items] or fact.context.year != context.year:
                 continue
             source_id = source_map[fact.id]
             numbers.append({"metric": fact.metric, "value": str(fact.value), "unit": fact.unit,
                             "context": context.model_dump(), "source_ids": [source_id],
                             "account_name": fact.account_name, "statement_type": fact.statement_type})
-            lines.append(f"{LABELS[fact.metric]}: {fact.value:,f}원 ({format_krw(fact.value)}) [{source_id}]")
+            lines.append(f"{LABELS.get(fact.metric,fact.account_name or fact.metric)}: {fact.value:,f}원 ({format_krw(fact.value)}) [{source_id}]")
             cited.append(source_id)
         for calculation in state["calculations"]:
             ids = [source_map[source] for source in calculation.source_ids]
@@ -91,9 +91,9 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
     cited = list(dict.fromkeys(cited))
     partial = not answered and bool(lines)
     components = {
-        "metrics": "complete" if plan and plan.metrics and all(
-            any(number["metric"] == metric for number in numbers) for metric in plan.metrics
-        ) else "unavailable" if plan and plan.metrics else "not_requested",
+        "metrics": "complete" if plan and (plan.metrics or plan.account_items) and all(
+            any(number["metric"] == metric for number in numbers) for metric in list(plan.metrics)+['account:'+name for name in plan.account_items]
+        ) else "unavailable" if plan and (plan.metrics or plan.account_items) else "not_requested",
         "ratios": "complete" if plan and plan.ratios and len(state["calculations"]) == len(plan.ratios)
         else "unavailable" if plan and plan.ratios else "not_requested",
         "explanation": "complete" if (document.get("findings") or {}).get("status") == "draft"

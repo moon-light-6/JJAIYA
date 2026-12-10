@@ -256,3 +256,29 @@ class TestClaimExtractNode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_loss_sign_survives_amount_normalization():
+    from fin_research.verify.nodes.claim_extract import fill_value
+    from fin_research.verify.state import ClaimDraft
+    raw=ClaimDraft(text='당기순이익은 적자 전환하여 1,024억원의 손실을 기록했습니다.',
+                   item='당기순이익',value=-1024,unit='억원')
+    assert fill_value(raw).value==-1024
+
+
+def test_decrease_amount_is_not_previous_year_revenue():
+    from fin_research.verify.nodes.claim_extract import classify_change
+    from fin_research.verify.state import ClaimDraft
+    raw=ClaimDraft(text='매출액이 전년 대비 1,474억원 감소한 1조 663억원에 그쳤습니다.',
+                   item='매출액',value=1474,unit='억원',period='prior')
+    result=classify_change(raw)
+    assert result.value==-1474 and result.value_kind=='change' and result.period=='current'
+
+
+def test_explicit_previous_period_change_keeps_previous_period():
+    from fin_research.verify.nodes.claim_extract import classify_change
+    from fin_research.verify.state import ClaimDraft
+    raw=ClaimDraft(text='전기 매출액은 전년 대비 100억원 감소했습니다.',
+                   item='매출액',value=100,unit='억원',period='prior')
+    result=classify_change(raw)
+    assert result.value_kind=='change' and result.value==-100 and result.period=='prior'

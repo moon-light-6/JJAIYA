@@ -126,7 +126,8 @@ function showGuard(run) {
     const card = document.createElement('article');
     card.className = 'card';
     paragraph(card, stages[g.stage] + ' · 수정 ' + g.revision + '차 · 검증 ' + g.attempt + '회 · ' + (g.passed ? '통과' : '보완 필요'), 'h3');
-    paragraph(card, 'Python 검사: ' + (g.python.passed ? '통과' : '실패'));
+    paragraph(card, (g.stage === 'plan' ? 'Python 계획 형식·대상 검사: ' : 'Python 기반 수치·출처 검사: ') + (g.python.passed ? '통과' : '실패'));
+    if (g.stage === 'plan') paragraph(card, '계획 단계에서는 조사 범위와 업무 명령을 검사합니다. 실제 자료 수집과 재무 수치 검증은 사람의 계획 승인 후 진행합니다.');
     paragraph(card, ((g.mode || run.request.mode) === 'mock' ? '모의 의미 검토: ' : 'LLM 검토: ') +
       (g.llm.executed ? (g.llm.passed ? '통과' : '실패') : (g.llm.enabled ? '선행 검사 실패로 실행하지 않음' : '추가 의미 검토 꺼짐')));
     for (const issue of [...(g.python.issues || []),...(g.llm.review?.issues || [])]) paragraph(card, '• ' + issue.detail);
@@ -157,11 +158,14 @@ function eventText(e, run) {
     case 'agent_turn_started': return actor + '가 응답을 준비하고 있습니다.';
     case 'agent_turn_completed': return actor + '의 응답 처리가 끝났습니다.';
     case 'agent_model_output': return actor + '의 모델 응답을 받았습니다. (' + modelName(e.model_key) + ')';
+    case 'agent_response_rejected': return actor + '의 응답 전달 보류: ' + e.reason +
+      (e.retry ? ' 해당 AI에게 한 번 교정 요청합니다.' : ' 교정 후에도 문제가 남아 차단합니다.');
     case 'human_message': return '사람 총괄 ' + e.actor + ' → ' + e.recipient + ': ' + e.text;
     case 'human_decision': return '사람 총괄 ' + e.actor + ' · ' + (e.stage === 'plan' ? '조사 계획' : '최종 보고서') +
       (e.approve ? ' 승인' : ' 보완 요청') + (e.comment ? ': ' + e.comment : '');
     case 'approval_requested': return (e.stage === 'plan' ? '조사 계획' : '최종 보고서') + '의 사람 승인을 요청했습니다.';
     case 'verification_result': return (e.stage === 'report' ? '보고서' : '수집 자료') + ' 검증 완료 · 지적 사항 ' + number(e.result?.issues?.length) + '건';
+    case 'research_skipped': return (e.agent_id || '조사 담당') + ' 재실행 생략: ' + e.reason;
     case 'research_requested': return '부족한 근거에 대해 추가 조사를 요청했습니다.';
     case 'execution_stopped': return statusNames[e.status] || '실행이 중단되었습니다.';
     case 'agent_task_started': case 'task_started': return actor + ' 업무를 시작했습니다.' + (e.work ? ' ' + e.work : '');

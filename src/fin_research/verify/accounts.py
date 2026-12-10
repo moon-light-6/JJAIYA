@@ -39,6 +39,10 @@ WHERE corp_code = %s AND fiscal_year = %s AND fs_div = %s
 Row = dict[str, Any]
 
 
+class AmbiguousAccountError(ValueError):
+    """같은 계정명으로 여러 값·차원·공시가 조회되면 임의 선택을 막는다."""
+
+
 # ----------------------
 # 결과 형태
 # ----------------------
@@ -199,8 +203,28 @@ class AccountStore:
     def lookup(self, corp_code: str, fiscal_year: int, item: str,
                scope: str = "consolidated", period: str = "current") -> AccountValue | None:
         spec = find_alias(item, self._aliases)
-        if spec is None:
-            return None
         if scope not in SCOPE_TO_FS_DIV:
             raise ValueError(f"scope는 {sorted(SCOPE_TO_FS_DIV)} 중 하나여야 합니다: {scope!r}")
-        return select_value(self.rows(corp_code, fiscal_year, SCOPE_TO_FS_DIV[scope]), spec, period)
+        rows=self.rows(corp_code, fiscal_year, SCOPE_TO_FS_DIV[scope])
+        if spec is not None:
+            return select_value(rows, spec, period)
+        return select_exact_account(rows,item,period)
+
+
+def select_exact_account(rows, item, period='current'):
+    """별칭이 없어도 실제 DB 계정명·ID가 정확히 맞으면 조회한다. 유사 문자열 매칭은 하지 않는다."""
+    if period not in PERIOD_COLUMN:
+        raise ValueError('지원하지 않는 기간입니다.')
+    candidates=[r for r in rows if r.get('sj_div') in STATEMENT_PRIORITY
+                and (normalize_name(r.get('account_nm'))==normalize_name(item) or r.get('account_id')==item)
+                and str(r.get('account_detail') or '-').strip() in ('-','')]
+    if not candidates:
+        return None
+    # 서로 다른 표·계정 ID의 같은 이름을 하나로 합치지 않는다.
+    preferred=min(STATEMENT_PRIORITY.index(r['sj_div']) for r in candidates)
+    candidates=[r for r in candidates if STATEMENT_PRIORITY.index(r['sj_div'])==preferred]
+    signatures={(r.get('account_id'),r.get('rcept_no'),r.get('fs_div'),str(r.get(PERIOD_COLUMN[period]))) for r in candidates}
+    if len(signatures)>1:
+        raise AmbiguousAccountError('계정명에 여러 기준값이 대응되어 확인이 필요합니다.')
+    spec=AliasSpec('dynamic',item,frozenset([normalize_name(item)]),tuple())
+    return select_value(candidates,spec,period)

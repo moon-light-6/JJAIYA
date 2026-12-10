@@ -202,9 +202,31 @@ def fill_value(draft: ClaimDraft) -> ClaimDraft:
     if found is None:
         return draft
     value, unit = found
+    # 명시적인 손실·적자에서 읽은 음수를 단위 정규화 과정이 양수로 바꾸지 않게 한다.
+    if draft.value is not None and draft.value < 0 and value > 0 and re.search(r'손실|적자', draft.text):
+        value = -value
     if draft.value == value and normalize_unit(draft.unit) == unit:
         return draft
     return draft.model_copy(update={"value": value, "unit": unit})
+
+
+def classify_change(draft: ClaimDraft) -> ClaimDraft:
+    """금액 바로 뒤에 명시된 증감을 전기 잔액과 구분한다. 모호한 문장은 임의 판정하지 않는다."""
+    if draft.value is None:
+        return draft
+    for span, match in zip(_amount_spans(draft.text), _AMOUNT_SPAN.finditer(draft.text)):
+        if normalize_unit(draft.unit) != normalize_unit(span.unit) or abs(draft.value) != abs(span.value):
+            continue
+        direction = re.match(r'(?:원)?\s*(감소|줄|증가|늘)', draft.text[match.end():])
+        if direction:
+            sign = -1 if direction[1] in ('감소', '줄') else 1
+            # '전년 대비'의 비교 대상을 전기 실적으로 오인한 경우만 당기로 돌린다.
+            # 문장이 명시적으로 전기 실적을 설명하면 기간을 유지한다.
+            current_comparison = (draft.year is None and '전년 대비' in draft.text
+                                  and not re.search(r'전기|지난해|작년|전년도', draft.text))
+            return draft.model_copy(update={'value_kind':'change','value':sign * abs(draft.value),
+                                            'period':'current' if current_comparison else draft.period})
+    return draft
 
 
 def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
@@ -213,7 +235,7 @@ def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
     kept: list[ClaimDraft] = []
     for draft in drafts:
         won = to_won(draft.value, draft.unit)
-        key = (_compact(draft.item), round(won, 2) if won is not None else draft.text,
+        key = (_compact(draft.item), draft.value_kind, round(won, 2) if won is not None else draft.text,
                draft.year, draft.scope, draft.period)
         if key not in seen:
             seen.add(key)
@@ -228,7 +250,7 @@ def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int) ->
     notes: list[str] = []
     if len(grounded) < len(drafts):
         notes.append(f"claim_extract: 원문에서 찾지 못한 주장 {len(drafts) - len(grounded)}개를 제외했습니다.")
-    unique = dedupe([fill_value(d) for d in grounded])
+    unique = dedupe([classify_change(fill_value(d)) for d in grounded])
     if len(unique) > max_claims:
         notes.append(f"claim_extract: 주장 {len(unique)}개 중 앞의 {max_claims}개만 검증합니다.")
         unique = unique[:max_claims]

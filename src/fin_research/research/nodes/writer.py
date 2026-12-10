@@ -54,6 +54,8 @@ def check_section(written: str, source_text:str, allowed_ids: set[str], allow_nu
         problems.append(f"입력에 없는 출처:{','.join(sorted(bad_ids))}")
     if not written.strip():
         problems.append("빈 답변")
+    if '[[FACT:' in written:
+        problems.append('등록되지 않았거나 잘못된 사실 참조')
     return problems
 
 # 입력 만들기
@@ -200,16 +202,19 @@ async def write_one(llm,system:str,title: str, source: str, company: str, years:
     return message_text(response).strip()
 
 async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True,
-                        allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None):
+                        allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None, fact_ledger=None):
     """(본문, 경고). 검사에 걸리면 지적을 붙여 1회 다시 쓰고, 그래도 실패하거나 LLM이 실패하면 fallback."""
     def check(text):
         return check_section(text, source, allowed_ids, allow_numbers, allowed_numbers, max_sentences)
+    def expand(text):
+        from sai_research_office.fact_ledger import expand_fact_references
+        return expand_fact_references(text,fact_ledger or [])
     try:
-        written=await write_one(llm,system,title,source,company,years)
+        written=expand(await write_one(llm,system,title,source,company,years))
         problems=check(written)
         if problems:
             first_problems = problems
-            written=await write_one(llm,system,title,source,company,years, retry=(written, problems))
+            written=expand(await write_one(llm,system,title,source,company,years, retry=(written, problems)))
             problems=check(written)
             if not problems:
                 return written, f"writer {title}: {'; '.join(first_problems)} → 1회 다시 써서 통과"
@@ -240,6 +245,12 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         budget_warning = "writer: 예산 초과로 추가 LLM 호출 없이 확인된 조사 결과와 한계를 출력합니다."
 
     system=load_prompt("writer")
+    facts=state.get('fact_ledger') or []
+    from sai_research_office.fact_ledger import render_fact,ledger_table
+    def fact_source(items):
+        return '\n'.join(f"[[FACT:{f['id']}]] = {f['label']}: {render_fact(f)}" for f in items)
+    if facts:
+        system+='\n검증된 사실 목록의 수치를 쓸 때는 숫자를 재작성·환산하지 말고 [[FACT:사실ID]] 토큰을 사용한다. 코드가 검증된 값과 출처로 바꾼다. 목록 밖 원문 수치는 출처와 원문 단위를 유지하고 미검증 한계를 명시한다.'
     def findings_of(section: OutlineSection)->list[Finding]:
         return [latest[i] for i in section.subtopic_ids if i in latest]
     body=[s for s in outline.sections if s.title not in (SUMMARY_TITLE,CONCLUSION_TITLE)]
@@ -251,9 +262,11 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         if not section.evidence_ids:
             return section.title, insufficient_text(findings), None
         source = section_source(findings)
+        section_facts=[f for f in facts if set(f['source_ids'])<=set(section.evidence_ids)]
+        if section_facts:source+='\n\n[검증된 사실]\n'+fact_source(section_facts)
         fallback = "\n".join(f.summary for f in findings)
         text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
-                                            fallback, brief.company, years) if llm is not None else (fallback, None)
+                                            fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
         notes = list(dict.fromkeys(note for f in findings for note in f.limitations))
         if any(f.status == "partial" for f in findings):
             text = "부분 확인된 결과입니다.\n\n" + text
@@ -269,6 +282,7 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
     # ② 요약·결론: 검사를 통과한 섹션 문장만 입력으로
     done = [s for s in body if s.evidence_ids]
     body_text = "\n\n".join(f"[{s.title}]\n{written[s.title]}" for s in done)
+    if facts:body_text+='\n\n[검증된 사실]\n'+fact_source(facts)
     missing = [s.title for s in body if not s.evidence_ids]
     partial = [s.title for s in done if any(f.status == "partial" for f in findings_of(s))]
     if missing:  # 근거 없는 주제를 알려 줘야 결론에서 '안정적' 같은 평가를 지어내지 않는다
@@ -290,7 +304,7 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         text, warning = await write_checked(
             llm, system, title, body_text, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
             allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
-            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None) if llm is not None else (fallback, None)
+            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None,fact_ledger=facts) if llm is not None else (fallback, None)
         if partial:
             text += f"\n\n일부만 확인한 주제: {', '.join(partial)}. 전체 조사 완료를 의미하지 않습니다."
         written[title] = text
@@ -301,6 +315,7 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
     lines = [f"# {brief.company} 재무 분석 보고서 ({years})", "", f"## {SCOPE_TITLE}", "",
              scope_section(brief, state.get("request"), list(latest.values())),
              "", f"## {STATEMENTS_TITLE}", "", statements_section(list(latest.values()))]
+    if facts:lines+=['',ledger_table(facts)]
     for section in outline.sections:
         lines += ["", f"## {section.title}", "", written[section.title]]
     update: dict = {"report": "\n".join(lines) + "\n", "step": "writer"}

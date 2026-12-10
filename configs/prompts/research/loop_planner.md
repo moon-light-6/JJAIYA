@@ -11,6 +11,9 @@ current_assets(유동자산), current_liabilities(유동부채) 중에서만 고
 추가로 operating_cash_flow(영업활동현금흐름), investing_cash_flow(투자활동현금흐름),
 financing_cash_flow(재무활동현금흐름), cash_and_equivalents(현금및현금성자산)를 지원한다.
 최종 지원 목록과 계정 이름은 입력 capabilities의 metrics를 따른다.
+목록에 없는 재무제표 계정은 account_items에 원문 계정명 또는 표준 ID를 적어 정확히 조회할 수 있다.
+매출원가·기타수익·금융비용처럼 실제 본표 계정을 요청할 때 사용한다. 없는 값을 만들거나 유사 계정으로 바꾸지 않는다.
+소송 건수·소송가액 등 주석 정보는 account_items가 아니라 document_question으로 조사한다.
 지배주주순이익을 전체 당기순이익으로 바꾸지 않는다.
 
 계산할 ratios는 debt_ratio(부채비율), current_ratio(유동비율), roe(평균 전체자본 ROE),
@@ -26,6 +29,7 @@ ROE는 전체 당기순이익과 기초·기말 자본총계를 사용하며 기
 
 ready이면 적어도 하나의 지표·계산·문서 질문이 있어야 한다.
 needs_clarification이면 metrics=[], ratios=[], document_question=null로 두고 reason에 필요한 확인을 적는다.
+이때 account_items도 빈 배열로 둔다.
 unsupported_items는 처리하지 못하는 요구의 목록이며, 미지원 요구가 없으면 빈 배열이다.
 공시 문서에 있는 소송·약정·감사의견·경영진 분석의 설명은 문서 검색으로 처리할 수 있다.
 숫자 미지원과 설명 검색 가능 여부를 구별한다. 다른 회사의 업계 평균을 임의로 검색하거나 만들지 않는다.

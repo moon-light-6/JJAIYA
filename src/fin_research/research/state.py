@@ -200,6 +200,7 @@ class ResearchInput(TypedDict):
 
 
 class ResearchState(TypedDict, total=False):
+    fact_ledger: list[dict]  # Office가 독립 검증한 숫자·출처. 외부 보고서에서 추출한 주장과 구분한다.
     """전체 그래프 state. total=False: 노드들이 순서대로 채워 간다."""
 
     # 입력

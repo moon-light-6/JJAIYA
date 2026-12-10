@@ -54,6 +54,11 @@ class ClaimDraft(BaseModel):
         default="unknown",
         description="보고서 기준 당기(current)인지 전기(prior)인지. 판단이 어려우면 unknown",
     )
+    value_kind: Literal['level', 'change'] = Field(default='level',
+        description='실적·잔액 자체는 level, 전년 대비 증감액은 change. 감소액은 음수')
+    operation: Literal['level', 'difference', 'growth_rate'] = Field(default='level',
+        description='기본 실적 level, 두 기간 차이 difference, 전년 대비 증감률 growth_rate')
+    base_item: str | None = Field(default=None, description='계산 대상 기본 계정명. 매출액 증감률의 기본 계정은 매출액')
     page: int | None = Field(default=None, description="주장이 있는 PDF 쪽 번호 (1부터)")
 
 
@@ -97,6 +102,7 @@ class Verdict(BaseModel):
 
     claim_id: str
     label: VerdictLabel
+    reason_code: str = Field(default='', description='실제 불일치와 기능 미지원·자료 부족·기준 불명확을 구분하는 코드')
     claim_value_won: float | None = Field(default=None, description="주장 값을 원 단위(비율은 %)로 환산한 값")
     db_value_won: float | None = Field(default=None, description="DB 기준값 (원 단위, 비율은 %)")
     diff_ratio: float | None = Field(default=None, description="상대 오차 (claim - db) / |db|")

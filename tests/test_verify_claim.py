@@ -206,3 +206,45 @@ class TestNode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestROE(unittest.TestCase):
+    """ROE 검증이 계산기의 평균 전체자본 기준과 일치하고 기초 값 누락을 숨기지 않는지 검사한다."""
+    def store(self, opening=900, closing=1100, income=-100, scope='CFS'):
+        rows=[row('CIS','ifrs-full_ProfitLoss','당기순이익',income,income),
+              row('BS','ifrs-full_Equity','자본총계',closing,opening)]
+        for r in rows: r['fs_div']=scope
+        return AccountStore(fetch=lambda corp,year,fs: rows if fs==scope else [])
+
+    def test_average_equity_and_loss(self):
+        for item in ('ROE','자기자본이익률','자기자본수익률'):
+            verdict=judge(claim(item,-10,'%',scope='consolidated'),self.store(),CORP,YEAR,RCEPT)
+            self.assertEqual(verdict.label,'match')
+            self.assertEqual(verdict.db_value_won,-10)
+            self.assertIn('기초 자본총계',verdict.explanation)
+        wrong=judge(claim('ROE',-9.09,'%',scope='consolidated'),self.store(),CORP,YEAR,RCEPT)
+        self.assertEqual(wrong.label,'mismatch')
+
+    def test_separate_uses_separate_inputs(self):
+        verdict=judge(claim('ROE',-10,'%',scope='separate'),self.store(scope='OFS'),CORP,YEAR,RCEPT)
+        self.assertEqual(verdict.label,'match')
+
+    def test_missing_opening_equity_is_not_replaced_with_closing(self):
+        verdict=judge(claim('ROE',-10,'%'),self.store(opening=None),CORP,YEAR,RCEPT)
+        self.assertEqual(verdict.label,'unverifiable')
+        self.assertIn('기초 자본총계',verdict.explanation)
+
+    def test_nonpositive_average_equity_and_prior_year_are_explicit(self):
+        verdict=judge(claim('ROE',-10,'%'),self.store(opening=-1100),CORP,YEAR,RCEPT)
+        self.assertEqual(verdict.label,'unverifiable')
+        self.assertIn('0 이하',verdict.explanation)
+        prior=judge(claim('ROE',-10,'%',year=2024),self.store(),CORP,YEAR,RCEPT)
+        self.assertEqual(prior.label,'unverifiable')
+        self.assertIn('전전기말',prior.explanation)
+
+
+def test_revenue_change_is_compared_with_difference_not_prior_level():
+    rows=[row('CIS','ifrs-full_Revenue','매출액',1000000000000,1200000000000)]
+    verdict=judge(claim('매출액',-2000,'억원',value_kind='change'),AccountStore(fetch=FakeFetch(rows)),CORP,YEAR,RCEPT)
+    assert verdict.label=='match'
+    assert verdict.db_value_won==-200000000000

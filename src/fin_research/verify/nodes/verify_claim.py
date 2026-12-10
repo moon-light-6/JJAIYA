@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from decimal import Decimal
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -27,7 +28,9 @@ from fin_research.verify.accounts import (
     AccountValue,
     find_alias,
     normalize_name,
+    AmbiguousAccountError,
 )
+from fin_research.tools.financial_expression import resolve_expression, calculate_period_change
 from fin_research.verify.numbers import PERCENT, compare, normalize_unit, to_won
 from fin_research.verify.state import Claim, ClaimVerifyInput, Verdict, VerifyEvidence
 
@@ -42,6 +45,7 @@ RATIOS: dict[str, tuple[str, str]] = {
     "당기순이익률": ("당기순이익", "매출액"),
     "자기자본비율": ("자본총계", "자산총계"),
 }
+ROE_NAMES = {'roe', '자기자본이익률', '자기자본수익률', '평균전체자본roe', '평균자기자본이익률'}
 
 try:  # DB 장애는 주장 하나의 not_found로 끝내고, 코드 버그(ValueError 등)는 숨기지 않는다
     import psycopg2
@@ -116,6 +120,8 @@ class Target(NamedTuple):
 
 def resolve_target(item: str) -> Target | None:
     key = normalize_name(item)
+    if key in ROE_NAMES:
+        return Target(True, '당기순이익/평균자본총계', ('당기순이익', '자본총계'))
     if key in RATIOS:
         numerator, denominator = RATIOS[key]
         return Target(True, f"{numerator}/{denominator}", (numerator, denominator))
@@ -126,6 +132,8 @@ def resolve_target(item: str) -> Target | None:
 
 
 def _verdict(claim: Claim, label: str, explanation: str, notes: list[str], **fields) -> Verdict:
+    fields.setdefault('reason_code', {'match':'verified','mismatch':'numeric_mismatch',
+                                      'not_found':'missing_data','unverifiable':'unsupported'}[label])
     evidence = [VerifyEvidence(id=f"{claim.id}.pdf", kind="pdf", pdf_page=claim.page)] if claim.page else []
     if fields.get("db_value_won") is not None:
         evidence.append(VerifyEvidence(id=f"{claim.id}.db", kind="db", source_file=DB_SOURCE))
@@ -144,14 +152,16 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
     if value is None:
         return _verdict(claim, "unverifiable", "주장에서 숫자를 읽지 못했습니다", notes)
     # ② 항목
-    target = resolve_target(claim.item)
-    if target is None:
-        return _verdict(claim, "unverifiable", f"'{claim.item}'은(는) 검증 지원 항목이 아닙니다", notes)
+    expression=resolve_expression(claim.item,claim.operation,claim.base_item,claim.value_kind)
+    target = resolve_target(expression.item)
+    dynamic=target is None
+    if dynamic:
+        target=Target(False,expression.item,(expression.item,))
     # ③ 연도 → 당기/전기
     period, assumed = resolve_period(claim, fiscal_year)
     if period is None:
         return _verdict(claim, "unverifiable",
-                        f"{claim.year}년 자료는 {fiscal_year}년 사업보고서에 없습니다", notes)
+                        f"{claim.year}년 자료는 {fiscal_year}년 사업보고서에 없습니다", notes, reason_code='unclear_basis')
     notes += assumed
     scope = claim.scope
     if scope == "unknown":
@@ -163,11 +173,52 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
     # ⑤ 항목 값
     values: list[AccountValue] = []
     for part in target.parts:
-        found = store.lookup(corp_code, fiscal_year, part, scope, period)
+        try:
+            found = store.lookup(corp_code, fiscal_year, part, scope, period)
+        except AmbiguousAccountError:
+            return _verdict(claim,'unverifiable','계정 후보가 여러 개여서 기준을 확정하지 못했습니다',notes,reason_code='unclear_basis')
         if found is None:
-            return _verdict(claim, "unverifiable", f"이 기업 재무제표에 '{part}' 항목이 없습니다", notes)
+            explanation=(f"'{claim.item}'은(는) 검증 지원 항목이 아닙니다. 동일한 DB 계정도 찾지 못했습니다" if dynamic
+                         else f"이 기업 재무제표에 '{part}' 항목이 없습니다")
+            return _verdict(claim, "unverifiable", explanation, notes,reason_code='unsupported' if dynamic else 'missing_data')
         values.append(found)
-    if target.is_ratio:
+    if expression.operation != 'level':
+        if target.is_ratio or period != 'current':
+            return _verdict(claim, 'unverifiable', '비율 증감 또는 전기 증감액에는 추가 비교 자료가 필요합니다', notes,reason_code='missing_data')
+        previous = store.lookup(corp_code, fiscal_year, target.parts[0], scope, 'prior')
+        if previous is None:
+            return _verdict(claim, 'unverifiable', '증감액 비교에 필요한 전기 값이 없습니다', notes,reason_code='missing_data')
+        if (previous.rcept_no, previous.fs_div) != (values[0].rcept_no, values[0].fs_div):
+            return _verdict(claim, 'unverifiable', '증감액 구성 값의 공시·기준이 다릅니다', notes,reason_code='unclear_basis')
+        try:
+            db_value=float(calculate_period_change(values[0].amount,previous.amount,expression.operation))
+        except ValueError as exc:
+            return _verdict(claim,'unverifiable',str(exc),notes,reason_code='unclear_basis')
+        if expression.direction<0:
+            value=-abs(value)
+        if expression.operation=='growth_rate':
+            target=Target(True,target.label+' 증감률',target.parts)
+        unit, account_id, account_nm = claim.unit, values[0].account_id, target.label
+        notes.append('동일 공시의 당기·전기 값으로 공통 증감 공식 적용')
+    elif normalize_name(claim.item) in ROE_NAMES:
+        # 계산 도구와 동일하게 전체 순이익 / 기초·기말 전체자본의 평균을 사용한다.
+        # 전기 ROE에는 전전기말 자본이 필요하다. 현재 공시의 기말 잔액으로 대체하지 않는다.
+        if period != 'current':
+            return _verdict(claim, 'unverifiable', '전기 ROE 검증에는 전전기말 자본총계가 추가로 필요합니다', notes)
+        opening = store.lookup(corp_code, fiscal_year, '자본총계', scope, 'prior')
+        if opening is None:
+            return _verdict(claim, 'unverifiable', 'ROE 검증에 필요한 기초 자본총계가 없습니다', notes)
+        if any(v.rcept_no != values[0].rcept_no or v.fs_div != values[0].fs_div for v in [*values, opening]):
+            return _verdict(claim, 'unverifiable', 'ROE 구성 값의 공시·연결/별도 기준이 다릅니다', notes)
+        from fin_research.tools.ratios import return_on_equity, UndefinedRatioError
+        try:
+            db_value = float(return_on_equity(Decimal(str(values[0].amount)),
+                Decimal(str(opening.amount)), Decimal(str(values[1].amount))))
+        except UndefinedRatioError:
+            return _verdict(claim, 'unverifiable', 'ROE의 평균 자본총계가 0 이하입니다', notes)
+        unit, account_id, account_nm = '%', 'ratio:roe', target.label
+        notes.append('ROE = 당기순이익 / ((기초 자본총계 + 기말 자본총계) / 2) × 100')
+    elif target.is_ratio:
         numerator, denominator = (v.amount for v in values)
         if denominator == 0:
             return _verdict(claim, "unverifiable", f"{target.label}의 분모가 0입니다", notes)
@@ -179,14 +230,14 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         account_id, account_nm = values[0].account_id, values[0].account_nm
     db_rcept = values[0].rcept_no
     if rcept_no and db_rcept != rcept_no:
-        notes.append(f"DB 공시({db_rcept})가 설정 공시({rcept_no})와 다릅니다")
+        return _verdict(claim,'unverifiable',f"DB 공시({db_rcept})가 설정 공시({rcept_no})와 다릅니다",notes,reason_code='unclear_basis')
     common = {"db_value_won": db_value, "account_id": account_id, "account_nm": account_nm, "rcept_no": db_rcept}
     # ⑥ 비교 (원문 문자열 대신 값으로: 정밀도는 claim_extract가 원문 단위로 맞춰 둔다)
     result = compare(value, unit, db_value)
     if result is None:
         unit_text = f"단위 '{claim.unit}'을(를) 해석할 수 없습니다" if claim.unit else "주장에 단위가 없습니다"
         return _verdict(claim, "unverifiable", unit_text, notes,
-                        claim_value_won=to_won(value, unit), **common)
+                        claim_value_won=to_won(value, unit), reason_code='unclear_basis', **common)
     # ⑦ 일치 / 불일치
     db_text = format_value(db_value, target.is_ratio)
     claim_text = format_value(result.claim_won, target.is_ratio)
@@ -216,6 +267,11 @@ async def verify_claim_node(state: ClaimVerifyInput, config: RunnableConfig) -> 
         verdict = _verdict(claim, "not_found", "검증할 기업·사업연도가 정해지지 않았습니다", [])
         return {"verdicts": [verdict]}
     store = get_account_store(config)
+    from fin_research.verify.note_facts import judge_note
+    note_result=judge_note(claim,((config or {}).get('configurable') or {}).get('note_facts',[]),
+                           corp_code,int(fiscal_year),state.get('rcept_no'))
+    if note_result is not None:
+        return {'verdicts':[note_result]}
     try:
         # 첫 조회는 DB에 접속하는 동기 함수라 스레드로 보낸다 (다른 병렬 노드가 멈추지 않게)
         verdict = await asyncio.to_thread(judge, claim, store, corp_code, int(fiscal_year), state.get("rcept_no"))

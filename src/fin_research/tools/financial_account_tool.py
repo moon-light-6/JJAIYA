@@ -37,11 +37,15 @@ class FinancialAccountTool:
 
     def lookup(self, context: FinancialContext, metrics: list[str], *, include_prior_equity: bool = False) -> list[FinancialFact]:
         """필요 계정만 읽고 ROE에 필요한 경우 전기말 자본도 같은 공시에서 확보한다."""
-        if not metrics or any(metric not in ACCOUNT_SPECS for metric in metrics):
+        if not metrics or any(metric not in ACCOUNT_SPECS and not (metric.startswith('account:') and 0<len(metric[8:])<=200) for metric in metrics):
             raise ValueError("지원하는 재무 지표를 지정하세요.")
         shared = load_aliases()
         specs = {}
         for metric in metrics:
+            if metric.startswith('account:'):
+                item=metric[8:]
+                specs[metric]=((item,),{normalize_name(item)},('IS','CIS','BS','CF'))
+                continue
             ids, names, statements = ACCOUNT_SPECS[metric]
             alias = shared.get("operating_income" if metric == "operating_profit" else metric)
             specs[metric] = (tuple(dict.fromkeys(ids + (alias.account_ids if alias else ()))),
@@ -57,11 +61,14 @@ class FinancialAccountTool:
             candidates = [row for row in result.rows if row.get("sj_div") in statements
                           and (row.get("account_id") in ids or (
                               normalize_name(row.get("account_nm")) in aliases
-                              and not str(row.get("account_id") or "").startswith(("ifrs-full_", "dart_"))
+                              and (metric.startswith('account:') or not str(row.get("account_id") or "").startswith(("ifrs-full_", "dart_")))
                           ))]
+            candidates=[r for r in candidates if str(r.get('account_detail') or '-').strip() in ('-','')]
             # 명확한 표준 ID가 있으면 이름만 같은 사용자 정의 계정보다 우선한다.
             exact = [row for row in candidates if row.get("account_id") in ids]
             candidates = exact or candidates
+            if metric.startswith('account:') and len({(r.get('account_id'),r.get('sj_div')) for r in candidates})>1:
+                raise FinancialDataError('같은 계정명에 여러 계정·표가 대응됩니다. 표준 ID를 지정하세요.','ambiguous_data')
             for row in candidates:
                 if (row.get("corp_code") != context.corp_code or row.get("fiscal_year") != context.year
                         or row.get("fs_div") != ("CFS" if context.scope == "consolidated" else "OFS")

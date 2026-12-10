@@ -55,7 +55,7 @@ def get_llm_for_role(
     budget을 주면 이 LLM의 호출이 그 Budget에 집계되고, 상한 초과 시 BudgetExceeded.
     model_key('large'|'small')를 주면 이번 호출만 역할의 모델 선택을 바꾼다 (CLI·실험용).
     """
-    from fin_research.llm.agent_scope import CURRENT_AGENT, ScopedModel
+    from fin_research.llm.agent_scope import CURRENT_AGENT, MODEL_OPTIONS, ScopedModel
     agent = CURRENT_AGENT.get()
     # ① roles 가져오기
     roles = _roles()
@@ -77,7 +77,7 @@ def get_llm_for_role(
         overrides = {**overrides, "callbacks": [BudgetCallbackHandler(budget, usage_role)]}
 
     # ⑤ 역할 값 + 호출 overrides를 합쳐 client에 넘김
-    model = get_chat_model(model_key, **{**role_cfg, **overrides})
+    model = get_chat_model(model_key, **{**role_cfg, **overrides, **(MODEL_OPTIONS.get() or {})})
     return ScopedModel(model, agent, role) if agent is not None else model
 
 

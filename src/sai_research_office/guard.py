@@ -9,6 +9,8 @@ from pydantic import ValidationError
 from fin_research.research.state import Brief
 from .models import Issue, Verification, now
 from .departments import runtime_for
+from .agents import REVIEW_SCOPES
+from .retry_policy import normalize_issue
 
 
 class GuardRejected(RuntimeError):
@@ -44,7 +46,14 @@ async def inspect(backend, run, stage: str) -> Verification:
             result.details['guard_llm'] = await runtime_for(backend, run).review('E', 'guard_plan', {
                 'request': run.request.request, 'targets': [t.model_dump() for t in run.request.targets],
                 'plans': run.plans, 'commands': {'B': '계획', 'C': '숫자 조회·계산', 'D': '문서 검색', 'E': '독립 검증', 'F': '보고서 작성'},
-                'review_rule': '사용자 의도 누락·권한 위반·실행 불가능 등 실제 오류만 issues에 기록한다.'})
+                'validation_stage': 'plan_before_collection',
+                'review_scope': REVIEW_SCOPES['guard_plan'],
+                'python_check_result': result.model_dump(mode='json'),
+                'collection_plan': {'timing': '사람의 계획 승인 후 실행',
+                    'C': '지정 공시의 재무 DB 계정 조회·재무비율 계산',
+                    'D': 'DART 원문 및 XML 색인에서 주석·경영진 분석·감사의견 검색'},
+                'review_rule': '계획의 누락·모순·권한 위반만 issues에 기록한다. '
+                               '자료 수집은 승인 후 업무이므로 현재 원문과 수치가 없는 것을 오류로 기록하지 않는다.'})
     else:
         result = await backend.verify(run, final=stage == 'report')
         from .service import audit_links
@@ -57,12 +66,16 @@ async def inspect(backend, run, stage: str) -> Verification:
 
 def record(run, stage, result, emit) -> list[Issue]:
     """검증별 판정·오류·산출물 해시와 수정 전후 원문을 영구 기록한다."""
+    result.issues = [normalize_issue(run, i, stage) for i in result.issues]
     python_issues = list(result.issues)
     llm = result.details.get('guard_llm')
-    llm_issues = [Issue.model_validate(i) for i in (llm or {}).get('issues', [])]
-    errors = [i for i in python_issues if i.severity == 'blocking' or i.retryable] + llm_issues
+    llm_issues = [normalize_issue(run, Issue.model_validate(i), stage) for i in (llm or {}).get('issues', [])]
+    if llm is not None:
+        llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
+    errors = [i for i in python_issues if i.severity == 'blocking' or i.retryable] + [i for i in llm_issues if i.severity == 'blocking' or i.retryable]
     # LLM 오류도 현재 검증 결과와 사람 화면에 남기며 Python 불일치를 제거하지 않는다.
     result.issues.extend(llm_issues)
+    result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
     artifact = deepcopy(run.plans if stage == 'plan' else run.findings if stage == 'collection' else run.drafts)
     serialized = json.dumps(artifact, ensure_ascii=False, sort_keys=True, default=str)
     entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round,
@@ -70,7 +83,7 @@ def record(run, stage, result, emit) -> list[Issue]:
              'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(i.severity == 'blocking' or i.retryable for i in python_issues),
                  'issues': [i.model_dump() for i in python_issues]},
              'llm': {'enabled': run.request.agent_guard_enabled, 'executed': llm is not None,
-                 'passed': not llm_issues if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
+                 'passed': not any(i.severity == 'blocking' or i.retryable for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
              'passed': not errors, 'artifact_sha256': sha256(serialized.encode()).hexdigest(), 'artifact': artifact}
     run.guard_history.append(entry)
     emit('guard_checked', stage=stage, attempt=entry['attempt'], passed=entry['passed'],

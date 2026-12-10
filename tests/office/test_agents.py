@@ -54,6 +54,11 @@ def provider(monkeypatch):
         records.append(record)
         reply = {'speech': f'가짜 모델의 {aid} 발언: 전달받은 자료를 확인했습니다.',
                  'questions': [], 'evidence_ids': []}
+        if 'evidence_ids' in behavior:
+            reply['evidence_ids'] = behavior['evidence_ids']
+        if behavior.get('receipt_as_evidence') and aid == 'D' and phase == 'meeting':
+            if not context['material'].get('response_validation_feedback'):
+                reply['evidence_ids'] = [context['targets'][0]['rcept_no']]
         if behavior.get('bad_citation'):
             reply['speech'] += ' [S999]'
         if behavior.get('human_question') and phase in ('meeting','meeting_summary') and aid == 'F':
@@ -121,7 +126,7 @@ def test_five_models_speak_and_only_human_approves(tmp_path, provider):
     assert all(r['messages'] and r['messages'][0][0][0] == 'system' for r in records)
 
 
-def test_meeting_output_changes_next_research_tasks(tmp_path, provider):
+def test_meeting_request_does_not_repeat_already_completed_questions(tmp_path, provider):
     _, behavior = provider
     behavior['retry_once'] = True
     service = OfficeService(RunStore(tmp_path), lambda mode: FakeToolsLive(), allow_live=True)
@@ -130,9 +135,10 @@ def test_meeting_output_changes_next_research_tasks(tmp_path, provider):
         service.decide(state.run_id, 'plan', Decision(actor='사람', approve=True))
         state = await service.advance(state.run_id)
         assert state.status == 'awaiting_final_approval', state.error
-        assert state.research_round == 2
+        assert state.research_round == 1
         repeated = [e for e in service.store.events(state.run_id) if e['kind'] == 'research_requested']
-        assert repeated[0]['targets'] == {state.request.targets[0].key: ['profitability']}
+        assert repeated == []
+        assert any(i.code == 'meeting_missing_source' and not i.retryable for i in state.verification.issues)
         reports = [r for r in state.department_reports if r['agent_id'] == 'C']
         assert all(r['worker_reports'] for r in reports)
     asyncio.run(check())
@@ -305,3 +311,59 @@ def test_new_scope_selection_reaches_office_brief_without_changing_target(tmp_pa
     assert [s['id'] for s in plan['subtopics']] == ['stability']
     assert plan['corp_code'] == target.corp_code and plan['years'] == [target.fiscal_year]
     assert plan['focus'] == [state.request.request]
+
+
+def test_plan_guard_receives_plan_only_scope_before_any_collection(tmp_path, provider):
+    """실제 모델 호출 인터페이스에 수집 전 계획 검토 계약과 승인 후 수집 경로가 전달되는지 검사한다."""
+    records, _ = provider
+    service = OfficeService(RunStore(tmp_path), lambda mode: FakeToolsLive(), allow_live=True)
+    state = asyncio.run(service.create(request(mode='live')))
+    assert state.status == 'awaiting_plan_approval', state.error
+    assert not state.findings and not state.evidences
+    reviews = [r for r in records if r['agent_id'] == 'E' and r['context']['phase'] == 'guard_plan']
+    assert len(reviews) == 1
+    context = reviews[0]['context']
+    assert context['review_scope']['stage'] == '계획·업무 명령 검증 / 자료 수집 전'
+    material = context['material']
+    assert material['validation_stage'] == 'plan_before_collection'
+    assert material['python_check_result']['issues'] == []
+    assert material['collection_plan']['timing'] == '사람의 계획 승인 후 실행'
+    assert any('자료 수집 전' in content for kind, content in reviews[0]['messages'][0] if kind == 'system')
+
+
+@pytest.mark.parametrize('unknown', [False, True])
+def test_document_report_accepts_many_real_sources_but_rejects_unknown_ids(provider, unknown):
+    """실제 장애처럼 30개 초과 출처를 반환해도 정상 장부 ID는 보존하고 없는 ID는 차단한다."""
+    records, behavior = provider
+    state = OfficeRun(request=request(mode='live'))
+    ids = [f'S{i}' for i in range(1, 36)]
+    state.evidences[state.request.targets[0].key] = [{'evidence_id': eid} for eid in ids]
+    behavior['evidence_ids'] = ids + ['S1'] + (['S999'] if unknown else [])
+    runtime = AgentRuntime(state, lambda *a, **k: None, OfficeBudget(max_llm_calls=5))
+    if unknown:
+        with pytest.raises(OrganizationPermissionError, match='근거 ID'):
+            asyncio.run(runtime.note('D', 'research_report', {}))
+    else:
+        report = asyncio.run(runtime.note('D', 'research_report', {}))
+        assert report['evidence_ids'] == ids
+        assert state.agent_states['D']['completed_tasks'] == 1
+    assert len(records) == (2 if unknown else 1)  # 정상 출처 개수는 재시도하지 않고 없는 출처만 한 번 교정한다.
+
+
+def test_receipt_number_is_corrected_locally_before_publishing_planning_speech(tmp_path, provider):
+    """실제 장애 응답처럼 접수번호를 근거로 쓰면 D만 교정하고 계획 전체를 다시 실행하지 않는다."""
+    records, behavior = provider
+    behavior['receipt_as_evidence'] = True
+    service = OfficeService(RunStore(tmp_path), lambda mode: FakeToolsLive(), allow_live=True)
+    state = asyncio.run(service.create(request(mode='live')))
+    assert state.status == 'awaiting_plan_approval', state.error
+    assert not state.guard_retries and not state.evidences
+    rejected = [e for e in service.store.events(state.run_id) if e['kind'] == 'agent_response_rejected']
+    assert len(rejected) == 1 and '공시 접수번호' in rejected[0]['reason']
+    d = [r for r in records if r['agent_id'] == 'D' and r['context']['phase'] == 'meeting']
+    assert len(d) == 2
+    assert '자료 수집 전' in d[0]['context']['workflow_scope']
+    assert d[0]['context']['evidence_policy']['has_registered_evidence'] is False
+    assert d[1]['context']['material']['response_validation_feedback']
+    assert not any(m.get('kind') == 'rejected_model_output' for m in d[1]['context']['own_memory'])
+    assert all(not m['evidence_ids'] for m in state.meetings[0]['transcript'])

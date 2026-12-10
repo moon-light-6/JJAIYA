@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .models import Issue, OfficeRun, Target, Verification
 from . import departments
+from .retry_policy import numeric_recheck, pending_question
 
 
 def clarified(target: Target, request: str, subtopic_ids=None):
@@ -36,6 +37,19 @@ def collection_text(run: OfficeRun, target: Target) -> str:
             for number in question.get('numbers', []):
                 lines.append(f"{number['metric']}: {number['value']} {number['unit']}")
     return "\n\n".join(lines)
+
+
+def verdict_topics(detail, verdict, findings):
+    """주장 항목을 조사 숫자와 매칭해 한 숫자의 오류가 네 주제 전체 재조사를 유발하지 않게 한다."""
+    from fin_research.verify.accounts import find_alias, normalize_name
+    claim = next((c for c in detail.get('claims', []) if c.get('id') == verdict.get('claim_id')), {})
+    item = normalize_name(claim.get('item'))
+    alias = find_alias(claim.get('item', ''))
+    metric = ('operating_profit' if alias.key == 'operating_income' else alias.key) if alias else {
+        'roe':'roe', '자기자본이익률':'roe', '자기자본수익률':'roe', '부채비율':'debt_ratio',
+        '유동비율':'current_ratio', '영업이익률':'operating_margin'}.get(item)
+    return [f['subtopic_id'] for f in findings if metric and any(n.get('metric') == metric
+            for q in f.get('question_results', []) for n in q.get('numbers', []))]
 
 
 class MockBackend:
@@ -87,7 +101,9 @@ class MockBackend:
 
     async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """일부 과제를 재수집할 때도 나머지 결과와 근거 ID는 유지한다."""
-        from fin_research.research.state import EvidenceRef, Finding
+        from fin_research.research.state import EvidenceRef, Finding, QuestionFinding
+        from fin_research.llm.agent_scope import CURRENT_AGENT
+        actor = CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None
         for target in run.request.targets:
             old = {f['subtopic_id']: f for f in run.findings.get(target.key, [])}
             evidence = {e['evidence_id']: e for e in run.evidences.get(target.key, [])}
@@ -98,9 +114,13 @@ class MockBackend:
                 text = f"모의 실행용 합성 {topic['title']} 근거입니다. 실제 기업 분석 결과가 아닙니다."
                 evidence[eid] = {"evidence_id": eid, "source_file": f"mock://{target.key}",
                                  "chunk_id": topic['id'], "text": text, "source_format": "mock"}
-                finding = Finding(subtopic_id=topic['id'], status="draft", summary=f"{text} [{eid}]",
+                # 모의 실행도 C의 숫자 업무 뒤에는 D가 처리할 미완료 설명 질문을 남긴다.
+                questions = [QuestionFinding(question=q, status='insufficient_evidence' if actor == 'C' else 'draft',
+                    summary='' if actor == 'C' else text, retryable=actor == 'C') for q in topic.get('questions', [])]
+                finding = Finding(subtopic_id=topic['id'], status="partial" if actor == 'C' and questions else "draft", summary=f"{text} [{eid}]",
                                   evidence_ids=[eid], sources=[EvidenceRef(id=eid, source_file=f"mock://{target.key}",
-                                  chunk_id=topic['id'], quote=text)], round=run.research_round)
+                                  chunk_id=topic['id'], quote=text)], round=run.research_round,
+                                  question_results=questions, retryable=actor == 'C')
                 old[topic['id']] = finding.model_dump(mode="json")
             run.findings[target.key] = list(old.values())
             run.evidences[target.key] = list(evidence.values())
@@ -231,7 +251,7 @@ class LiveBackend(MockBackend):
                         continue
                     previous = old.get(topic.id)
                     retry = [q.retry_question or q.question for q in previous.question_results
-                             if q.status != 'draft' and q.retryable] if previous else []
+                             if pending_question(q.model_dump(), 'document')] if previous else []
                     if retry:
                         topic = topic.model_copy(update={'questions': retry})
                     if run.feedback:
@@ -243,7 +263,7 @@ class LiveBackend(MockBackend):
                               target_key=target.key, subtopic_id=topic.id)
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
-                                            'force_numeric': bool(run.guard_retries.get(f'r{run.revision}:collection'))}, config)
+                                            'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
                     self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
@@ -259,24 +279,48 @@ class LiveBackend(MockBackend):
         result = Verification()
         for target in run.request.targets:
             data = await self.prepare(target)
+            from .fact_ledger import build_fact_ledger
+            from fin_research.verify.note_facts import extract_note_facts
+            from fin_research.tools.financial_models import FinancialContext
+            ledger,ledger_issues=await asyncio.to_thread(build_fact_ledger,run,target,data.account_store)
+            run.fact_ledger[target.key]=ledger
+            result.issues.extend(ledger_issues)
+            context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
+                                      scope=target.scope,rcept_no=target.rcept_no)
+            run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(run.evidences.get(target.key,[]),context)]
             text = run.drafts.get(target.key, '') if final else collection_text(run, target)
             path = self.root / target.key / ('draft_pages.json' if final else 'finding_pages.json')
             path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
             with use_run_companies([resolved(target).company_config]):
                 raw = await build_graph().ainvoke({'pdf_path': str(path), 'company': target.company},
-                      run_config(self.budget, account_store=data.account_store, claim_model_key='small'))
+                      run_config(self.budget, account_store=data.account_store, claim_model_key='small',
+                                 note_facts=run.note_facts[target.key]))
             if (raw.get('corp_code'), raw.get('fiscal_year'), raw.get('rcept_no')) != (
                     target.corp_code, target.fiscal_year, target.rcept_no):
                 raise ValueError('검증 결과의 기업·기간·공시가 승인 범위와 다릅니다.')
             detail = to_plain(raw)
+            detail['fact_ledger']=ledger
+            detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
-            topics = [f['subtopic_id'] for f in run.findings.get(target.key, [])]
             for verdict in detail.get('verdicts') or []:
                 label = verdict['label']
                 if label != 'match':
+                    claim=next((c for c in detail.get('claims',[]) if c['id']==verdict['claim_id']),{})
+                    category=verdict.get('reason_code')
+                    category='actual_error' if label=='mismatch' else category if category in ('missing_data','unsupported','unclear_basis') else ('missing_data' if label=='not_found' else 'unsupported')
                     result.issues.append(Issue(code=f'verdict_{label}', detail=verdict.get('explanation', label),
                           severity='blocking' if label == 'mismatch' else 'warning', target_key=target.key,
-                          subtopic_ids=topics, retryable=True))
+                          category=category,subject=claim.get('base_item') or claim.get('item',''),
+                          subtopic_ids=verdict_topics(detail, verdict, run.findings.get(target.key, [])) if label == 'mismatch' else [],
+                          retryable=label == 'mismatch'))
+            from fin_research.verify.accounts import normalize_name
+            matched={normalize_name(c.get('base_item') or c['item']) for c in detail.get('claims',[])
+                     if any(v['claim_id']==c['id'] and v['label']=='match' for v in detail.get('verdicts',[]))}
+            matched.update(normalize_name(f['label']) for f in ledger)
+            for item in run.request.required_verification_items:
+                if normalize_name(item) not in matched:
+                    result.issues.append(Issue(code='required_verification_missing',detail=f'필수 항목 {item}의 검증을 완료하지 못했습니다.',
+                        target_key=target.key,subject=item,category='missing_data',severity='blocking'))
             if detail.get('errors'):
                 result.issues.append(Issue(code='verification_error', detail='주장 추출·검증 중 오류가 남아 있습니다.',
                                           severity='blocking', target_key=target.key))
@@ -304,6 +348,7 @@ class LiveBackend(MockBackend):
             if notes:
                 findings = [f.model_copy(update={'limitations': list(dict.fromkeys(f.limitations + notes))}) for f in findings]
             state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
+            state['fact_ledger']=run.fact_ledger.get(target.key,[])
             state['outline'] = build_outline(state)
             from fin_research.companies import use_run_companies
             with use_run_companies([resolved(target).company_config]):

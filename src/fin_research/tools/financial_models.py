@@ -1,7 +1,7 @@
 """다중 도구 조사에서 공유하는 수치·기준·계산 결과 자료형."""
 
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,7 +30,7 @@ class FinancialFact(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, frozen=True)
     id: str = Field(min_length=1)
-    metric: Metric
+    metric: Metric | Annotated[str, Field(pattern=r'^account:.{1,200}$')]
     value: Decimal
     unit: Literal["원"] = "원"
     context: FinancialContext
