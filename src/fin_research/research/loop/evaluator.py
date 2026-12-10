@@ -6,6 +6,8 @@ from pathlib import Path
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field
 
+from fin_research.llm.client import structured
+
 PROMPT_PATH = (
     Path(__file__).resolve().parents[4]
     / "configs/prompts/research/loop_evaluator.md"
@@ -30,9 +32,7 @@ def evaluate_evidence(
         ("system", PROMPT_PATH.read_text(encoding="utf-8")),
         ("human", "원래 질문\n{question}\n\n이전 검색어\n{queries}\n\n누적 근거\n{evidences}"),
     ])
-    chain = prompt | model.with_structured_output(
-        EvidenceEvaluation, method="json_schema", strict=True,
-    )
+    chain = prompt | structured(model, EvidenceEvaluation)
     result = EvidenceEvaluation.model_validate(chain.invoke({
         "question": question,
         "queries": json.dumps(previous_queries, ensure_ascii=False),

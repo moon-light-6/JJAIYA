@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from langchain_openai import ChatOpenAI
+from langchain_core.language_models import BaseChatModel
 
 from fin_research.llm.budget import Budget, BudgetCallbackHandler
 from fin_research.llm.client import get_chat_model, load_model_config
@@ -48,7 +48,7 @@ def get_llm_for_role(
     budget: Budget | None = None,
     model_key: str | None = None,
     **overrides,
-) -> ChatOpenAI:
+) -> BaseChatModel:
     """역할 이름으로 LLM을 만든다.
 
     우선순위(뒤가 이김): models의 모델 기본값 → roles의 역할 값 → 호출 시 overrides

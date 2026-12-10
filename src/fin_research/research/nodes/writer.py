@@ -10,6 +10,7 @@ from langgraph.graph import END
 from langgraph.types import Command
 
 from fin_research.llm.budget import BudgetExceeded
+from fin_research.llm.client import message_text
 from fin_research.llm.router import get_llm_for_role
 from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.outline import CONCLUSION_TITLE, SUMMARY_TITLE
@@ -75,7 +76,7 @@ async def write_one(llm,system:str,title: str, source: str, company: str, years:
         HumanMessage(f"기업: {company}\n사업연도: {years}\n섹션: {title}\n\n{source}"),
     ]
     response=await llm.ainvoke(messages)
-    return str(response.content).strip()
+    return message_text(response).strip()
 
 async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True):
     """(본문, 경고). LLM 실패·검사 실패면 fallback 문장을 쓴다."""
