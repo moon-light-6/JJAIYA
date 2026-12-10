@@ -278,3 +278,31 @@ def test_ratio_mismatch_is_not_relaxed_by_other_numbers():
               year=2025, scope="consolidated", period="current", page=3)
     assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
 
+
+OP_TEXT = "SK텔레콤의 2025년 연결 영업이익은 2.2조원으로, 전년 2.0조원보다 증가했습니다."
+
+
+def test_swapped_period_without_year_is_unclear_not_mismatch():
+    """gpt-6-luna 실행: 당기 값을 연도 없이 period=prior로 뽑아 전기 DB와 비교했다."""
+    c = Claim(id="C1", text=OP_TEXT, item="영업이익", value=2.2, unit="조원", year=None,
+              scope="consolidated", period="prior", page=2)
+    v = judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT)
+    assert (v.label, v.reason_code) == ("unverifiable", "unclear_basis")
+    assert "당기 DB 값" in v.explanation and "기간 표시" in v.explanation
+
+
+# 아래 두 경우는 문장에 다른 DB 값이 없어야 한다. 있으면 '같은 문장의 다른 금액' 예외가 먼저 경고로 낮춘다.
+ONE_NUMBER_TEXT = "SK텔레콤의 연결 영업이익은 {v}조원입니다."
+
+
+def test_explicit_year_mismatch_still_blocks():
+    c = Claim(id="C1", text=ONE_NUMBER_TEXT.format(v=2.2), item="영업이익", value=2.2, unit="조원", year=2024,
+              scope="consolidated", period="prior", page=2)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_swapped_period_that_matches_neither_still_blocks():
+    c = Claim(id="C1", text=ONE_NUMBER_TEXT.format(v=3.0), item="영업이익", value=3.0, unit="조원", year=None,
+              scope="consolidated", period="prior", page=2)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+

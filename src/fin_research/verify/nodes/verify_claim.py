@@ -260,6 +260,23 @@ def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         if rounded_operand_difference(claim,values[0].amount,previous.amount,value):
             return _verdict(claim,'unverifiable','원문에 명시된 반올림 당기·전기 값의 차이와는 같지만 정밀 계산값과 다릅니다. 계산 기준 확인이 필요합니다.',
                 notes,reason_code='unclear_basis',claim_value_won=result.claim_won,**common)
+    if (result.label == 'mismatch' and claim.year is None and not target.is_ratio
+            and expression.operation == 'level' and len(values) == 1):
+        # 연도 없이 추측한 당기·전기 표시가 반대일 수 있다. 반대 기간 값과 맞으면 막지 않고 확인을 요청한다.
+        other = 'current' if period == 'prior' else 'prior'
+        try:
+            found = lookup_for_claim(store, claim, corp_code, fiscal_year, target.parts[0], scope, other)
+        except AmbiguousAccountError:
+            found = None
+        amount = comparable_amount(claim, found) if found is not None else None
+        if amount is not None and found.rcept_no == db_rcept:
+            swapped = compare(value, unit, amount)
+            if swapped is not None and swapped.label == 'match':
+                label = '당기' if other == 'current' else '전기'
+                return _verdict(claim, 'unverifiable',
+                    f"{label} DB 값({format_won(amount)})과 일치합니다. "
+                    "추출한 기간 표시(당기·전기)가 반대일 수 있어 확인이 필요합니다.",
+                    notes, reason_code='unclear_basis', claim_value_won=result.claim_won, **common)
     if result.label == 'mismatch' and not target.is_ratio and expression.operation == 'level':
         from fin_research.verify.measurement_basis import other_amount_matches
         if other_amount_matches(claim, value, unit, db_value):
