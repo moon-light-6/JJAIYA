@@ -80,8 +80,12 @@ def extract_json(text: str) -> dict | list:
     try:
         return json.loads(candidate[start : end + 1])
     except json.JSONDecodeError as e:
+        # 앞부분만 보여 주면 모델이 어디를 고칠지 몰라 같은 실수를 반복한다.
+        broken = " ".join(f"{e.doc[max(0, e.pos - 40):e.pos]}▶{e.doc[e.pos:e.pos + 40]}".split())
         raise OutputParseError(
-            f"JSON 문법 오류 ({e.msg}, {e.lineno}행 {e.colno}열): {_preview(text)}", text
+            f"JSON 문법 오류 ({e.msg}, {e.lineno}행 {e.colno}열): {_preview(text)}\n"
+            f"깨진 위치(▶): {broken}\n"
+            '문자열 안의 큰따옴표(")는 작은따옴표(\')로 바꾸거나 \\"로 써야 합니다.', text
         ) from e
 
 
@@ -109,7 +113,9 @@ def format_instructions(schema: type[BaseModel]) -> str:
     schema_json = json.dumps(schema.model_json_schema(), ensure_ascii=False, indent=2)
     return (
         "아래 JSON 스키마를 따르는 JSON 객체 하나만 출력하세요.\n"
-        "인사말·설명·코드 블록 없이 JSON만 출력합니다.\n\n"
+        "인사말·설명·코드 블록 없이 JSON만 출력합니다.\n"
+        "문자열 값 안에서 인용할 때는 작은따옴표(')를 씁니다. "
+        '원문을 글자 그대로 옮기는 값의 큰따옴표(")는 \\"로 씁니다.\n\n'
         f"{schema_json}"
     )
 

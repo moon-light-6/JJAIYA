@@ -42,6 +42,14 @@ class ToolResearchState(TypedDict):
     limitations: list[str]
 
 
+def _calculation_label(metric: str) -> str:
+    """계산 지표 키를 보고서에 쓰는 이름으로 바꾼다."""
+    if metric.startswith(('difference:', 'growth_rate:')):
+        operation, base = metric.split(':', 1)
+        return LABELS.get(base, base.removeprefix('account:')) + (' 증감액' if operation == 'difference' else ' 증감률')
+    return LABELS.get(metric, metric)
+
+
 def compose_tool_result(question: str, context: FinancialContext, state: ToolResearchState) -> dict:
     """숫자는 코드로 작성하고 문서 답변의 출처 ID를 전역 ID로 재연결한다."""
     evidences, source_map = [], {}
@@ -80,14 +88,10 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
             numbers.append({"metric": calculation.metric, "value": str(calculation.value), "unit": calculation.unit,
                             "context": context.model_dump(), "source_ids": ids})
             display = format(calculation.value, ".4f").rstrip("0").rstrip(".")
-            if calculation.metric.startswith(('difference:','growth_rate:')):
-                op,base=calculation.metric.split(':',1)
-                label=LABELS.get(base,base.removeprefix('account:'))+(' 증감액' if op=='difference' else ' 증감률')
-            else:label=LABELS[calculation.metric]
-            lines.append(f"{label}: 약 {display}{calculation.unit} " + " ".join(f"[{source}]" for source in ids))
+            lines.append(f"{_calculation_label(calculation.metric)}: 약 {display}{calculation.unit} " + " ".join(f"[{source}]" for source in ids))
             cited.extend(ids)
         findings = document.get("findings") or {}
-        if findings.get("status") == "draft":
+        if findings.get("status") in ("draft", "partial"):
             from fin_research.research.multi_tool_adapter import remap_citations
             text = remap_citations(findings["answer"], document_ids)
             lines.append(text)
@@ -105,11 +109,21 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
     }
     if partial:
         if components["explanation"] == "unavailable":
-            lines.append("설명 부분은 필요한 근거를 확보하지 못해 확정하지 못했습니다.")
+            lines.append("위 설명은 확인된 범위만 담았으며 일부 항목은 확인하지 못했습니다."
+                         if (document.get("findings") or {}).get("status") == "partial"
+                         else "설명 부분은 필요한 근거를 확보하지 못해 확정하지 못했습니다.")
         if components["ratios"] == "unavailable":
-            lines.append("요청한 비율 계산은 입력 자료나 계산 조건을 확인하지 못했습니다.")
+            # 일부만 실패했으면 실패한 계산을 짚는다. 뭉뚱그리면 위에 적은 비율과 모순된다.
+            done = {calculation.metric for calculation in state["calculations"]}
+            wanted = list(plan.ratios) + [f"{change.operation}:{change.metric}" for change in plan.changes]
+            missing = ", ".join(_calculation_label(name) for name in wanted if name not in done)
+            lines.append(f"다음 계산은 입력 자료나 계산 조건을 확인하지 못했습니다: {missing}")
     answer = "\n".join(lines) if answered or partial else "필요한 자료나 기준을 확인하지 못해 답변을 확정할 수 없습니다."
-    limitations = list(dict.fromkeys(list(state["limitations"]) + list((document.get("findings") or {}).get("limitations", []))))
+    # 문서 조사의 보류 사유에 적힌 출처 번호도 합친 목록의 번호로 바꾼다. 같은 사유가 state에도 들어 있다.
+    from fin_research.research.multi_tool_adapter import remap_mentions
+    notes = list((document.get("findings") or {}).get("limitations", []))
+    renamed = {note: remap_mentions(note, document_ids) for note in notes}
+    limitations = list(dict.fromkeys(renamed.get(note, note) for note in list(state["limitations"]) + notes))
     if plan:
         limitations += [f"미지원 요구: {item}" for item in plan.unsupported_items]
     if not answered and not limitations:
@@ -127,7 +141,7 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
         "document_research": document or None,
         "component_status": components,
         "unsupported_items": plan.unsupported_items if plan else [],
-        "document_summary": text if plan and (document.get("findings") or {}).get("status") == "draft" else "",
+        "document_summary": text if plan and (document.get("findings") or {}).get("status") in ("draft", "partial") else "",
         "findings": {"status": "draft" if answered else "partial" if partial else "insufficient_evidence",
                      "answer": answer, "evidence_ids": cited, "limitations": limitations},
         "numeric_verification": "structured_inputs_checked" if state["facts"] else "not_performed",
@@ -139,7 +153,7 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
 def run_tool_research(question: str, context: FinancialContext, persist_directory: Path, *,
                       model=None, model_name=None, account_tool=None, search_function=None,
                       budget=None, max_rounds: int = 3, top_k: int = 5, progress=None, source_format="xml", xml_version=1,
-                      document_memory=None, plan_override=None) -> dict:
+                      document_memory=None, plan_override=None, keep_partial=False) -> dict:
     """계획·라우팅·도구 실행·검증을 LangGraph로 수행하고 기존 문서 루프는 재사용한다."""
     if not question.strip() or len(question) > 10000 or not 1 <= max_rounds <= 5 or not 1 <= top_k <= 10:
         raise ValueError("질문과 최대 검색 횟수(1~5), top_k(1~10)를 확인하세요.")
@@ -157,7 +171,7 @@ def run_tool_research(question: str, context: FinancialContext, persist_director
         context, persist_directory, target, account_tool=account_tool, search_function=search_function,
         model=model, model_name=model_name, budget=budget, max_rounds=max_rounds, top_k=top_k, progress=progress,
         source_format=source_format, xml_version=xml_version,
-        document_memory=document_memory,
+        document_memory=document_memory, keep_partial=keep_partial,
     )
 
     def plan_node(state: ToolResearchState) -> dict:

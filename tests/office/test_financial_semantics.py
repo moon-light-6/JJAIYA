@@ -74,6 +74,76 @@ def test_dynamic_lookup_never_guesses_similar_names_or_conflicting_values():
     assert bound.lookup(CORP,2025,'매출원가').amount==800
 
 
+def _research_balance(tmp_path,metrics,ratios):
+    """같은 이름이 재무상태표와 현금흐름표에 다른 값으로 있는 계정을 함께 요청한다."""
+    def balance(index,account_id,name,value,statement='BS'):
+        return {**account(name,value,None),'account_id':account_id,'sj_div':statement,'record_index':index}
+    rows=[balance(1,'ifrs-full_Liabilities','부채총계',200),balance(2,'ifrs-full_Equity','자본총계',100),
+          balance(3,'custom_a','기타항목',1),balance(4,'custom_b','기타항목',2,'CF')]
+    class Store:
+        def read_financial_accounts(self,*args):
+            return SimpleNamespace(rows=rows,truncated=False)
+    return run_tool_research('부채비율',CONTEXT,tmp_path,account_tool=FinancialAccountTool(Store()),
+        plan_override={'status':'ready','metrics':metrics,'ratios':ratios,'account_items':['기타항목'],
+            'document_question':None,'reason':'재무 상태 확인'})
+
+
+def test_ambiguous_account_does_not_drop_the_other_numbers(tmp_path):
+    result=_research_balance(tmp_path,['total_liabilities','total_equity'],['debt_ratio'])
+    found={n['metric']:n['value'] for n in result['numbers']}
+    assert set(found)=={'total_liabilities','total_equity','debt_ratio'}
+    assert Decimal(found['debt_ratio'])==200
+    assert result['stop_reason']=='missing_data'
+    assert '기타항목 확인 필요' in str(result)
+
+
+def test_only_ambiguous_account_still_reports_ambiguity(tmp_path):
+    result=_research_balance(tmp_path,[],[])
+    assert result['stop_reason']=='ambiguous_data'
+    assert not result['numbers']
+
+
+def test_account_name_variant_is_found_and_partial_calculation_is_named(tmp_path):
+    """'(손실)'이 붙은 DB 계정명도 찾고, 실패한 계산만 짚어 성공한 비율과 모순되지 않게 한다."""
+    def row(index,account_id,name,value,statement):
+        return {**account(name,value,None),'account_id':account_id,'sj_div':statement,'record_index':index}
+    rows=[row(1,'ifrs-full_Liabilities','부채총계',200,'BS'),row(2,'ifrs-full_Equity','자본총계',100,'BS'),
+          row(3,'ifrs-full_ProfitLossBeforeTax','법인세비용차감전순이익(손실)',-50,'CIS')]
+    class Store:
+        def read_financial_accounts(self,*args):
+            return SimpleNamespace(rows=rows,truncated=False)
+    result=run_tool_research('안정성',CONTEXT,tmp_path,account_tool=FinancialAccountTool(Store()),
+        plan_override={'status':'ready','metrics':['total_liabilities','total_equity'],'ratios':['debt_ratio'],
+            'account_items':['법인세비용차감전순이익','사채'],'changes':[{'metric':'account:사채','operation':'difference'}],
+            'document_question':None,'reason':'재무 상태 확인'})
+    found={n['metric']:n['value'] for n in result['numbers']}
+    assert found['account:법인세비용차감전순이익']=='-50'
+    answer=result['findings']['answer']
+    assert '확인하지 못했습니다: 사채 증감액' in answer and '요청한 비율 계산은' not in answer
+    assert "재무 DB 조회에서 '사채' 계정을 찾지 못했습니다" in str(result['findings']['limitations'])
+
+
+def test_partly_answered_document_question_is_reported_as_partial(tmp_path):
+    """근거가 일부만 확인돼도 찾은 내용과 출처는 남기고, 완료가 아닌 부분 결과로 올린다."""
+    from unittest.mock import Mock
+    from langchain_core.runnables import RunnableLambda
+    from fin_research.research.multi_tool_adapter import convert_result
+    replies=iter([{'sufficient':False,'reason':'담보 표를 확인하지 못했습니다.','evidence_ids':['S1'],
+                   'missing_items':['담보 제공 자산'],'next_query':None},
+                  {'status':'draft','answer':'진행 중인 소송은 없습니다. [S1]','evidence_ids':['S1'],'limitations':[]}])
+    model=Mock();model.model_name='test-model'
+    model.with_structured_output.side_effect=lambda *a,**k:RunnableLambda(lambda prompt:next(replies))
+    hit={'evidence_id':'S1','chunk_id':'c1','text':'진행 중인 소송은 없습니다.','source_file':CONTEXT.rcept_no+'.xml',
+         'pdf_page':None,'source_xpath':'/DOCUMENT[1]','title':'주석','metadata':{}}
+    question='소송과 담보 제공 내용은?'
+    result=run_tool_research(question,CONTEXT,tmp_path,model=model,search_function=lambda *a:[hit],max_rounds=1,keep_partial=True,
+        plan_override={'status':'ready','metrics':[],'ratios':[],'document_question':question,'reason':'설명 조사'})
+    record=convert_result(question,result,CONTEXT,'risk',1)
+    assert record.status=='partial' and record.evidence_ids==['risk.S1'] and record.retryable
+    assert '진행 중인 소송은 없습니다. [risk.S1]' in record.summary and '확인된 범위만' in record.summary
+    assert '담보 제공 자산' in record.limitations
+
+
 def test_actual_multi_tool_graph_uses_dynamic_account_and_common_change(tmp_path):
     class Store:
         """읽기 전용 DB 호출만 대체하고 나머지 실제 도구 그래프를 실행한다."""
@@ -250,3 +320,32 @@ def test_document_correction_runs_even_when_answer_was_completed_and_other_quest
     assert len(seen)==1 and '오류 문장을 정정' in seen[0]
     assert '정정된 설명' in out['findings'][0].summary
     assert '유동부채 100억원' not in out['findings'][0].summary
+
+
+def test_percentages_are_shown_with_two_decimals():
+    fact = {'value': '-12.14597093482164221379849487', 'scale': 1, 'unit': '%', 'source_ids': ['S1']}
+    assert render_fact(fact) == '-12.15% [S1]'
+
+
+def test_debt_ratio_over_covenant_limit_is_added_to_the_risk_section():
+    from sai_research_office.backends import narrative_only
+    from sai_research_office.fact_ledger import add_covenant_lines, covenant_lines
+    facts = [{'metric': 'debt_ratio', 'verification': 'verified', 'context': {'year': 2025},
+              'value': '212.6238', 'source_ids': ['S33']}]
+    evidences = [{'evidence_id': 'S94', 'text': '재무비율 등의 유지(부채비율 200% 이하 유지)가 포함되어 있습니다.'}]
+    lines = covenant_lines(facts, evidences, 2025)
+    assert len(lines) == 1 and '부채비율 200% 이하' in lines[0] and '212.62%가 초과' in lines[0]
+    assert '[S94, S33]' in lines[0]
+    report = add_covenant_lines('# 보고서\n\n## 리스크\n\n본문입니다.\n', lines)
+    assert report.index('## 리스크') < report.index(lines[0]) < report.index('본문입니다.')
+    # 코드가 만든 문장의 200%는 실제 수치가 아니므로 수치 대조에 넣지 않는다.
+    assert '200%' not in narrative_only(report)
+    # 기준 안이거나, 검증된 부채비율이 없거나, 약정 조건이 아니면 아무것도 쓰지 않는다.
+    assert covenant_lines([{**facts[0], 'value': '140.21'}], evidences, 2025) == []
+    assert covenant_lines([], evidences, 2025) == []
+    assert covenant_lines(facts, [{'evidence_id': 'S1', 'text': '업계 부채비율 200% 이하가 일반적입니다.'}], 2025) == []
+
+
+def test_unit_added_after_a_fact_token_is_not_doubled():
+    facts = [{'id': 'F1', 'verification': 'verified', 'value': '100', 'scale': 1, 'unit': '원', 'source_ids': ['S1']}]
+    assert expand_fact_references('자산총계는 [[FACT:F1]]원입니다.', facts) == '자산총계는 100원 [S1]입니다.'

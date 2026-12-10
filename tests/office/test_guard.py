@@ -80,7 +80,8 @@ def test_guard_returns_only_to_previous_work_once(tmp_path, stage, failures):
     asyncio.run(check())
 
 
-def test_llm_failure_is_logged_separately_from_python(tmp_path, monkeypatch):
+def test_llm_objection_is_recorded_as_warning_and_does_not_block(tmp_path, monkeypatch):
+    """AI 검토가 차단이라고 해도 경고로 남기고 사람 승인으로 넘긴다."""
     from sai_research_office.agents import AgentRuntime
     calls = []
     async def review(self, aid, phase, material):
@@ -90,10 +91,10 @@ def test_llm_failure_is_logged_separately_from_python(tmp_path, monkeypatch):
     monkeypatch.setattr(AgentRuntime,'review',review)
     service=OfficeService(RunStore(tmp_path))
     state=asyncio.run(service.create(request()))
-    assert state.status=='guard_failed'
-    assert all(g['python']['passed'] for g in state.guard_history)
-    assert all(g['llm']['passed'] is False for g in state.guard_history)
-    assert calls==['guard_plan','guard_plan']
+    assert state.status=='awaiting_plan_approval'
+    assert all(g['python']['passed'] and g['llm']['passed'] for g in state.guard_history)
+    assert [(i['code'],i['severity']) for i in state.guard_history[0]['llm']['review']['issues']]==[('intent_missing','warning')]
+    assert calls==['guard_plan']
 
 
 def test_disabling_extra_guard_keeps_mandatory_python_checks(tmp_path, monkeypatch):
@@ -125,3 +126,97 @@ def test_legacy_runs_remain_readable_but_cannot_be_reinterpreted(tmp_path):
     assert service.store.get(state.run_id).status=='awaiting_plan_approval'
     with pytest.raises(Conflict,match='조회만'):
         service.decide(state.run_id,'plan',Decision(actor='사람',approve=True))
+
+
+def test_report_revision_gets_a_fresh_budget(tmp_path):
+    """첫 작업이 한도를 거의 다 써도 사람이 요청한 보고서 보완은 새 한도로 진행한다."""
+    async def finish(service, **extra):
+        run = await service.create(request(**extra))
+        service.decide(run.run_id, 'plan', Decision(actor='사람', approve=True))
+        run = await service.advance(run.run_id)
+        assert run.status == 'awaiting_final_approval', run.error
+        return run
+
+    async def check():
+        used = (await finish(OfficeService(RunStore(tmp_path / 'probe')))).usage['department_actions']
+        service = OfficeService(RunStore(tmp_path / 'tight'))
+        run = await finish(service, max_department_actions=used)
+        run = service.decide(run.run_id, 'final', Decision(actor='사람', approve=False, comment='근거를 보완해 주세요.'))
+        assert run.limit('max_department_actions') == used * 2
+        run = await service.advance(run.run_id)
+        assert run.status == 'awaiting_final_approval', run.error
+    asyncio.run(check())
+
+
+def test_report_check_skips_tables_built_from_db_values():
+    """검사 개수 상한이 코드가 만든 DB 표에 소모되지 않고 AI가 쓴 문장에 쓰이게 한다."""
+    from sai_research_office.backends import narrative_only
+    report = '\n'.join(['# 보고서', '## 분석 범위', '범위 설명', '## 재무제표 원문', '### 손익계산서',
+                        '| 매출액 | 100 |', '## 검증된 수치 장부', '| F1 | 매출액 | 100원 |', '## 수익성',
+                        '매출채권 합계는 82억원입니다 [S1].'])
+    assert narrative_only(report) == '\n'.join(['# 보고서', '## 분석 범위', '범위 설명', '## 수익성',
+                                                '매출채권 합계는 82억원입니다 [S1].'])
+
+
+def test_limits_grow_with_the_number_of_companies():
+    """한도는 기업 하나 기준이라 비교 분석이 중간에 한도 초과로 멈추지 않게 한다."""
+    from sai_research_office.models import OfficeRun
+    single = request(max_total_tokens=100, max_llm_calls=10, max_execution_seconds=60).model_dump()
+    one = single['targets'][0]
+    two = [one, {**one, 'company': '다른 회사', 'corp_code': '00000001', 'rcept_no': '20260101000002'}]
+    run = OfficeRun(request=OfficeRequest(**{**single, 'targets': two}))
+    assert (run.limit('max_total_tokens'), run.limit('max_llm_calls'), run.limit('max_execution_seconds')) == (200, 20, 120)
+
+
+def test_mismatch_in_copied_research_memo_does_not_block():
+    """코드가 그대로 붙인 조사 메모는 다시 써도 안 바뀌므로, 여기의 숫자 불일치는 경고로 남긴다."""
+    from sai_research_office.backends import only_in_research_memo
+    from sai_research_office.models import Issue, OfficeRun
+    from sai_research_office.verification_policy import classify_issue
+    report = '\n'.join(['## 수익성', '매출액은 100억원입니다.', '', '확인하지 못한 내용:', '- 매출원가 90억원의 원인',
+                        '- 영업이익 5억원의 원인', '## 결론', '영업이익 7억원입니다.'])
+    assert only_in_research_memo('매출원가 90억원의 원인', report)
+    assert only_in_research_memo('영업이익 5억원의 원인', report)
+    assert not only_in_research_memo('매출액은 100억원입니다.', report)
+    assert not only_in_research_memo('영업이익 7억원입니다.', report)  # 다음 절은 메모가 아니다
+    assert not only_in_research_memo('', report)
+    issue = Issue(code='memo_mismatch', detail='불일치', category='review_required', severity='warning', retryable=False)
+    checked = classify_issue(OfficeRun(request=request()), issue, 'report')
+    assert (checked.severity, checked.retryable) == ('warning', False)
+
+
+@pytest.mark.parametrize('phase,error', [
+    ('guard_plan', 'format'),
+    ('guard_collection', 'scope'),
+    ('guard_collection', 'format'),
+    ('research_report', 'format'),
+    ('writing_report', 'format'),
+    ('guard_report', 'scope'),
+])
+def test_unusable_ai_reply_is_skipped_and_run_continues(tmp_path, monkeypatch, phase, error):
+    """AI의 발언·검토가 깨지거나 범위를 벗어나도 실행은 이어지고, 검토를 못 한 사실은 경고로 남는다."""
+    from ai_world.aiworld24.organization_engine import OrganizationPermissionError
+    from fin_research.llm.output_parser import OutputParseError
+    from sai_research_office.agents import AgentRuntime
+    original = AgentRuntime.ask
+
+    async def ask(self, aid, current, material, *args, **kwargs):
+        if current == phase:
+            raise (OutputParseError('형식 오류', '') if error == 'format'
+                   else OrganizationPermissionError('검토 결과의 주제가 승인 범위 밖입니다.'))
+        return await original(self, aid, current, material, *args, **kwargs)
+
+    monkeypatch.setattr(AgentRuntime, 'ask', ask)
+    service = OfficeService(RunStore(tmp_path))
+    async def check():
+        run = await service.create(request())
+        assert run.status == 'awaiting_plan_approval', run.error
+        service.decide(run.run_id, 'plan', Decision(actor='사람', approve=True))
+        run = await service.advance(run.run_id)
+        assert run.status == 'awaiting_final_approval', run.error
+        assert any(e['kind'] == 'agent_reply_skipped' and e['phase'] == phase
+                   for e in service.store.events(run.run_id))
+        if phase.startswith('guard_'):
+            recorded = [i for g in run.guard_history for i in g['python']['issues'] if i['code'] == 'review_unavailable']
+            assert recorded and all(i['severity'] == 'warning' for i in recorded)
+    asyncio.run(check())

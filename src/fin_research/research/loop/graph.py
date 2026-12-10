@@ -107,12 +107,14 @@ def run_research_loop(
     target: SearchTarget | None = None,
     progress: ProgressCallback | None = None,
     previous_result: dict | None = None,
+    keep_partial: bool = False,
 ) -> dict:
     """검색·평가를 제한 횟수만큼 반복하고 근거와 조사 이력을 반환합니다.
 
     model을 주면(테스트) 평가·작성 모두 그 모델을 쓰고, 없으면 models.yaml의
     loop_evaluator·loop_findings 역할로 각각 생성한다.
     target(SearchTarget)을 주면 그 기업·공시의 Chroma 컬렉션을 검색한다.
+    keep_partial이면 근거가 일부 부족해도 확인된 범위를 partial로 남긴다(기본은 답변 보류).
     """
     if not question.strip():
         raise ValueError("질문을 입력하세요.")
@@ -275,13 +277,32 @@ def run_research_loop(
         if state["stop_reason"] == "tool_error":
             limitations.append("문서 검색 도구 실행에 실패했습니다. history의 오류를 확인하세요.")
         limitations.append(f"조사 종료 이유: {state['stop_reason']}")
+        # 일부만 확인된 경우 찾은 내용까지 버리지 않는다. 완료(draft)가 아닌 partial로 구분해 남긴다.
+        related_ids = set(evaluation.get("evidence_ids", []))
+        related = [item for item in state["evidences"] if item["evidence_id"] in related_ids]
+        llm_calls = state["llm_calls"]
+        if keep_partial and related and state["stop_reason"] != "tool_error":
+            report_progress(progress, "근거가 일부 부족해 확인된 범위만 정리합니다.")
+            llm_calls += 1
+            request = (state["question"] + "\n\n질문 전체에 답하기에는 근거가 부족합니다. 근거로 확인되는 부분만 "
+                       "status=draft로 답하고, 확인하지 못한 부분은 답을 만들지 말고 limitations에 적으세요. "
+                       "부족한 정보: " + "; ".join(evaluation.get("missing_items", [])))
+            try:
+                found = generate_findings(request, related, findings_model)
+            except ValueError as exc:
+                report_progress(progress, f"확인된 범위의 답변을 만들지 못했습니다 · {exc}")
+            else:
+                if found.status == "draft":
+                    return {"findings": {**found.model_dump(), "status": "partial",
+                                         "limitations": list(dict.fromkeys(found.limitations + limitations))},
+                            "llm_calls": llm_calls}
         findings = GroundedAnswer(
             status="insufficient_evidence",
             answer="확보한 근거만으로는 질문에 대한 답변을 확정할 수 없습니다.",
             evidence_ids=[], limitations=limitations,
         )
         report_progress(progress, "근거가 충분하지 않아 답변을 확정하지 않습니다.")
-        return {"findings": findings.model_dump()}
+        return {"findings": findings.model_dump(), "llm_calls": llm_calls}
 
     graph = StateGraph(LoopState)
     graph.add_node("search", search_node)

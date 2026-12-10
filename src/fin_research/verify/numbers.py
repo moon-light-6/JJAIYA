@@ -179,5 +179,13 @@ def compare(
     # 부동소수점 오차(2.2 * 1e12 = 2200000000000.0002)만큼만 여유를 둔다.
     # float 상대 정밀도는 약 1e-16이라 1e-12면 충분하다 (800조 원에서도 약 800원).
     epsilon = 1e-12 * max(abs(claim_won), abs(db), 1.0)
-    label = "match" if not opposite_sign and abs(diff) <= tolerance + epsilon else "mismatch"
+    matched = abs(diff) <= tolerance + epsilon
+    # 공시 표는 아래 자리를 버려 적기도 한다(4,585.76백만원 → 4,585백만원). 금액이 마지막 자리 1 미만만큼
+    # 작게 적혔고 그 차이가 0.1% 미만일 때만 같은 값으로 본다.
+    if not matched and normalize_unit(claim_unit) != PERCENT:
+        step = 2 * rounding_tolerance(claim_value, claim_unit)
+        dropped = abs(db) - abs(claim_won)
+        if 0 <= dropped < step and dropped < 0.001 * abs(db):
+            matched, tolerance = True, step
+    label = "match" if matched and not opposite_sign else "mismatch"
     return Comparison(label, claim_won, db, relative_diff(claim_won, db), tolerance)

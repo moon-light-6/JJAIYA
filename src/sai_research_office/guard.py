@@ -8,9 +8,10 @@ import json
 from pydantic import ValidationError
 from fin_research.research.state import Brief
 from .models import Issue, Verification, now
-from .departments import runtime_for
+from .departments import runtime_for, optional_reply, review_unavailable
 from .agents import REVIEW_SCOPES
 from .retry_policy import normalize_issue
+from .verification_policy import advisory
 
 
 class GuardRejected(RuntimeError):
@@ -51,7 +52,8 @@ async def inspect(backend, run, stage: str) -> Verification:
     if stage == 'plan':
         result = plan_checks(run)
         if not result.issues and run.request.agent_guard_enabled:
-            result.details['guard_llm'] = await runtime_for(backend, run).review('E', 'guard_plan', {
+            team = runtime_for(backend, run)
+            data = {
                 'request': run.request.request, 'targets': [t.model_dump() for t in run.request.targets],
                 'plans': run.plans, 'commands': {'B': '계획', 'C': '숫자 조회·계산', 'D': '문서 검색', 'E': '독립 검증', 'F': '보고서 작성'},
                 'validation_stage': 'plan_before_collection',
@@ -61,7 +63,12 @@ async def inspect(backend, run, stage: str) -> Verification:
                     'C': '지정 공시의 재무 DB 계정 조회·재무비율 계산',
                     'D': 'DART 원문 및 XML 색인에서 주석·경영진 분석·감사의견 검색'},
                 'review_rule': '계획의 누락·모순·권한 위반만 issues에 기록한다. '
-                               '자료 수집은 승인 후 업무이므로 현재 원문과 수치가 없는 것을 오류로 기록하지 않는다.'})
+                               '자료 수집은 승인 후 업무이므로 현재 원문과 수치가 없는 것을 오류로 기록하지 않는다.'}
+            review = await optional_reply(team, 'guard_plan', lambda: team.review('E', 'guard_plan', data))
+            if review is None:
+                result.issues.append(review_unavailable())
+            else:
+                result.details['guard_llm'] = review
     else:
         result = await backend.verify(run, final=stage == 'report')
         from .service import audit_links
@@ -81,7 +88,9 @@ def record(run, stage, result, emit) -> list[Issue]:
     result.issues = [normalize_issue(run, i, stage) for i in result.issues]
     python_issues = list(result.issues)
     llm = result.details.get('guard_llm')
-    llm_issues = [normalize_issue(run, Issue.model_validate(i), stage) for i in (llm or {}).get('issues', [])]
+    # 검증 AI는 실행마다 다른 지적을 하므로 기록만 하고, 업무를 되돌리거나 중단하지 않는다.
+    llm_issues = [advisory(normalize_issue(run, Issue.model_validate(i), stage)).model_copy(update={'retryable': False})
+                  for i in (llm or {}).get('issues', [])]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
     def blocks(issue):

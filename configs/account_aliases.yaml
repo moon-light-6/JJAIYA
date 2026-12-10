@@ -3,6 +3,8 @@
 # - names: PDF(AI 보고서)에 나올 수 있는 이름. 공백·괄호·가운뎃점은 무시하고 "정확히 같을 때만" 일치.
 #          ('매출'이 '매출원가'에 걸리지 않도록 부분 일치는 쓰지 않는다)
 # - account_ids: fin.dart_financial_accounts.account_id. 앞에 있을수록 우선.
+# - exclude_names: 표준 코드가 같아도 뜻이 다른 계정명. 이 이름의 행은 고르지 않는다.
+# - exact_name_first: 이름이 똑같은 계정을 먼저 찾고(값이 여러 개면 판정 보류), 없을 때만 account_ids로 찾는다.
 # - DB에서 확인한 실제 계정명(2025 연결)도 names에 넣어 둔다.
 items:
   revenue:
@@ -22,6 +24,80 @@ items:
     label: 당기순이익
     names: [당기순이익, 당기순이익(손실), 순이익, 당기순손익, 당기순손실, 연결당기순이익, 당기연결순이익]
     account_ids: [ifrs-full_ProfitLoss]
+
+  # 아래 손익·재무상태 항목은 회사마다 계정명이 달라(재고자산/유동재고자산 등) 표준 코드로 찾는다.
+  cost_of_sales:
+    statements: [IS, CIS]
+    label: 매출원가
+    exact_name_first: true
+    names: [매출원가]
+    account_ids: [ifrs-full_CostOfSales]
+    exclude_names: [영업비용]
+
+  gross_profit:
+    statements: [IS, CIS]
+    label: 매출총이익
+    exact_name_first: true
+    names: [매출총이익, 매출총이익(손실), 매출총손익]
+    account_ids: [ifrs-full_GrossProfit]
+    exclude_names: [영업수익]
+
+  selling_admin_expenses:
+    statements: [IS, CIS]
+    label: 판매비와관리비
+    exact_name_first: true
+    names: [판매비와관리비, 판매비와일반관리비, 판매및관리비, 판매및일반관리비, 판관비]
+    account_ids: [dart_TotalSellingGeneralAdministrativeExpenses, ifrs-full_SellingGeneralAndAdministrativeExpense]
+    exclude_names: [영업비용]
+
+  other_income:
+    statements: [IS, CIS]
+    label: 기타수익
+    exact_name_first: true
+    names: [기타수익, 기타영업외수익, 기타이익]
+    account_ids: [dart_OtherGains]
+
+  other_expenses:
+    statements: [IS, CIS]
+    label: 기타비용
+    exact_name_first: true
+    names: [기타비용, 기타영업외비용, 기타손실]
+    account_ids: [dart_OtherLosses]
+
+  finance_income:
+    statements: [IS, CIS]
+    label: 금융수익
+    exact_name_first: true
+    names: [금융수익]
+    account_ids: [ifrs-full_FinanceIncome]
+
+  finance_costs:
+    statements: [IS, CIS]
+    label: 금융비용
+    exact_name_first: true
+    names: [금융비용, 금융원가]
+    account_ids: [ifrs-full_FinanceCosts]
+
+  trade_and_other_receivables:
+    statements: [BS]
+    label: 매출채권및기타채권
+    exact_name_first: true
+    names: [매출채권 및 기타채권, 매출채권 및 기타유동채권]
+    account_ids: [ifrs-full_TradeAndOtherCurrentReceivables]
+
+  inventories:
+    statements: [BS]
+    label: 재고자산
+    exact_name_first: true
+    names: [재고자산, 유동재고자산, 총재고자산]
+    account_ids: [ifrs-full_Inventories, ifrs-full_InventoriesTotal]
+
+  profit_before_tax:
+    statements: [IS, CIS]
+    label: 법인세비용차감전순이익
+    exact_name_first: true
+    names: [법인세비용차감전순이익, 법인세차감전순이익, 법인세비용차감전순이익(손실), 법인세비용차감전순손익, 법인세비용차감전이익(손실)]
+    account_ids: [ifrs-full_ProfitLossBeforeTax]
 
   total_assets:
     statements: [BS]

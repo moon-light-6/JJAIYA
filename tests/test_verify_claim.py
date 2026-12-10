@@ -60,6 +60,38 @@ class FakeFetch:
         return self.rows if fs_div == "CFS" else []
 
 
+class TestCashOutflowSign(unittest.TestCase):
+    """현금흐름표의 지출은 원문이 (100), DB가 100으로 적는다."""
+
+    def label(self, account_id, account_nm, db_amount, value, prior=None, item=None):
+        store = AccountStore(fetch=FakeFetch([row("CF", account_id, account_nm, db_amount, prior)]))
+        target = claim(item or account_nm, value, unit="억원", statement_type="CF")
+        return judge(target, store, CORP, YEAR).label
+
+    def test_parenthesized_outflow_matches_positive_db_value(self):
+        ppe = "ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
+        self.assertEqual(self.label(ppe, "유형자산의 취득", 292_700_000_000.0, -2927), "match")
+        self.assertEqual(self.label(ppe, "유형자산의 취득", 292_700_000_000.0, 2927), "match")
+        self.assertEqual(self.label(ppe, "유형자산의 취득", -292_700_000_000.0, 2927), "match")
+        self.assertEqual(self.label(ppe, "유형자산의 취득", 292_700_000_000.0, -1000), "mismatch")
+        self.assertEqual(self.label("-표준계정코드 미사용-", "리스부채의 상환", 500_000_000.0, -5), "match")
+
+    def test_inflow_and_net_accounts_keep_their_sign(self):
+        disposal = "ifrs-full_ProceedsFromSalesOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
+        self.assertEqual(self.label(disposal, "유형자산의 처분", 5_000_000_000.0, -50), "mismatch")
+        borrowing = "ifrs-full_ProceedsFromBorrowingsClassifiedAsFinancingActivities"
+        self.assertEqual(self.label(borrowing, "차입금의 차입", 500_000_000.0, -5), "mismatch")
+        tax = "ifrs-full_IncomeTaxesPaidRefundClassifiedAsOperatingActivities"
+        self.assertEqual(self.label(tax, "법인세납부", 500_000_000.0, -5), "match")
+        self.assertEqual(self.label(tax, "법인세납부", -500_000_000.0, 5), "mismatch")
+
+    def test_change_amount_keeps_its_direction(self):
+        ppe = "ifrs-full_PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"
+        for value, expected in ((100, "match"), (-100, "mismatch")):
+            self.assertEqual(self.label(ppe, "유형자산의 취득", 30_000_000_000.0, value,
+                                        prior=20_000_000_000.0, item="유형자산의 취득 증감액"), expected)
+
+
 class TestHelpers(unittest.TestCase):
     def test_format_won(self):
         self.assertEqual(format_won(2_208_138_388_720), "2.21조원")

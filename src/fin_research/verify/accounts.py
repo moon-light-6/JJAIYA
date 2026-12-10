@@ -62,6 +62,8 @@ class AliasSpec(NamedTuple):
     label: str  # 예: 영업이익
     names: frozenset[str]  # 정규화된 이름
     account_ids: tuple[str, ...]
+    excluded_names: frozenset[str] = frozenset()  # 표준 코드가 같아도 뜻이 다른 이름
+    exact_name_first: bool = False  # True면 이름이 똑같은 계정이 없을 때만 표준 코드로 찾는다
 
 
 # ----------------------
@@ -99,7 +101,9 @@ def load_aliases(path: Path = ALIASES_PATH) -> dict[str, AliasSpec]:
             if name in seen:
                 raise ValueError(f"{path}: 이름 '{name}'이 {seen[name]}과 {key}에 중복됩니다.")
             seen[name] = key
-        specs[key] = AliasSpec(key, item.get("label", key), names, account_ids)
+        excluded = frozenset(normalize_name(n) for n in item.get("exclude_names", []) if n)
+        specs[key] = AliasSpec(key, item.get("label", key), names, account_ids, excluded,
+                               bool(item.get("exact_name_first", False)))
     return specs
 
 
@@ -119,7 +123,8 @@ def find_alias(item: str | None, aliases: dict[str, AliasSpec] | None = None) ->
 # ----------------------
 
 def _matching_rows(rows: list[Row], spec: AliasSpec) -> list[Row]:
-    main = [r for r in rows if r.get("sj_div") in STATEMENT_PRIORITY]
+    main = [r for r in rows if r.get("sj_div") in STATEMENT_PRIORITY
+            and normalize_name(r.get("account_nm")) not in spec.excluded_names]
     # 표준 코드가 가장 정확하다. 우선순위가 앞인 코드부터 찾는다.
     for account_id in spec.account_ids:
         by_id = [r for r in main if r.get("account_id") == account_id]
@@ -216,8 +221,7 @@ class AccountStore:
     def lookup_statement(self, corp_code, fiscal_year, item, scope, period, statements):
         """같은 이름이어도 손익 금액과 현금흐름 조정이 섞이지 않게 표 종류를 먼저 제한한다."""
         rows=[r for r in self.rows(corp_code,fiscal_year,SCOPE_TO_FS_DIV[scope]) if r.get('sj_div') in statements]
-        spec=find_alias(item,self._aliases)
-        return select_value(rows,spec,period) if spec else select_exact_account(rows,item,period)
+        return select_account(rows,item,find_alias(item,self._aliases),period)
 
     def lookup(self, corp_code: str, fiscal_year: int, item: str,
                scope: str = "consolidated", period: str = "current") -> AccountValue | None:
@@ -227,9 +231,18 @@ class AccountStore:
         if scope not in SCOPE_TO_FS_DIV:
             raise ValueError(f"scope는 {sorted(SCOPE_TO_FS_DIV)} 중 하나여야 합니다: {scope!r}")
         rows=self.rows(corp_code, fiscal_year, SCOPE_TO_FS_DIV[scope])
-        if spec is not None:
-            return select_value(rows, spec, period)
+        return select_account(rows, item, spec, period)
+
+
+def select_account(rows, item, spec, period='current'):
+    """항목 이름과 별칭(없으면 None)으로 값 하나를 고른다."""
+    if spec is None:
         return select_exact_account(rows,item,period)
+    if spec.exact_name_first:
+        found=select_exact_account(rows,item,period)
+        if found is not None:
+            return found
+    return select_value(rows,spec,period)
 
 
 def select_exact_account(rows, item, period='current'):

@@ -109,6 +109,16 @@ class TestCompare(unittest.TestCase):
         self.assertEqual(compare(797_923_033, "백만원", KB_ASSETS).label, "match")
         self.assertEqual(compare(797_923_034, "백만원", KB_ASSETS).label, "mismatch")
 
+    def test_truncated_amount_matches(self):
+        """아래 자리를 버려 적은 금액은 일치, 올려 적었거나 차이가 0.1% 이상이면 불일치."""
+        self.assertEqual(compare(4_585, "백만원", 4_585_758_698).label, "match")
+        self.assertEqual(compare(-4_585, "백만원", -4_585_758_698).label, "match")
+        self.assertEqual(compare(4_587, "백만원", 4_585_758_698).label, "mismatch")
+        self.assertEqual(compare(4_584, "백만원", 4_585_758_698).label, "mismatch")
+        self.assertEqual(compare(-4_585, "백만원", 4_585_758_698).label, "mismatch")
+        self.assertEqual(compare(11, "억원", 1_180_000_000).label, "mismatch")  # 버림이어도 차이 6.8%
+        self.assertEqual(compare(212.6, "%", 212.69).label, "mismatch")  # 비율에는 적용하지 않는다
+
     def test_opposite_sign_mismatches(self):
         self.assertEqual(compare(0.3, "조원", -300_000_000_000).label, "mismatch")
         self.assertEqual(compare(-0.3, "조원", -300_000_000_000).label, "match")

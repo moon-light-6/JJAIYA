@@ -17,6 +17,10 @@ from fin_research.tools.financial_models import FinancialContext
 
 _GROUP = re.compile(r"\[([^\[\]]*\bS\d+\b[^\[\]]*)\]")
 _ID = re.compile(r"\bS\d+\b")
+# 대괄호 없이 적은 출처 번호. "S13은"처럼 한글이 바로 붙으므로 \b 대신 영문·숫자 경계를 쓴다.
+_MENTION = re.compile(r"(?<![A-Za-z0-9_.])S\d+(?![A-Za-z0-9_])")
+_RANGE = re.compile(r"(?<![A-Za-z0-9_.])S(\d+)\s*[~∼～]\s*S(\d+)(?![A-Za-z0-9_])")
+_PAREN = re.compile(r"\(\s*S\d+(?:\s*[,·、~∼～]\s*S\d+)*\s*\)")  # 출처 번호만 담은 괄호
 _BUDGET_MARK = "[예산 초과]"
 
 
@@ -51,8 +55,20 @@ def resolve_context(brief, *, rcept_no=None, project_root=PROJECT_ROOT) -> Finan
                             scope=brief.scope, rcept_no=receipt)
 
 
+def remap_mentions(text: str, mapping: dict[str, str]) -> str:
+    """보류 사유처럼 자유롭게 쓴 문장의 출처 번호를 바꾼다. 확보하지 않은 번호는 그대로 둔다."""
+    def expand(match):
+        """번호가 바뀌면 연속하지 않으므로 범위 표기는 낱개로 펼친다."""
+        keys = [f"S{n}" for n in range(int(match[1]), int(match[2]) + 1) if f"S{n}" in mapping]
+        return ", ".join(keys) or match[0]
+    return _MENTION.sub(lambda match: mapping.get(match[0], match[0]), _RANGE.sub(expand, text))
+
+
 def remap_citations(text: str, mapping: dict[str, str]) -> str:
     """단일·묶음 인용의 출처 번호를 바꾸고 근거에 없는 인용은 거부한다."""
+    # "검색 근거(S6, S9)"처럼 괄호로 적은 번호도 바꾼다. 남겨 두면 다른 근거를 가리키게 된다.
+    text = _PAREN.sub(lambda match: remap_mentions(match[0], mapping)
+                      if set(_ID.findall(match[0])) <= mapping.keys() else match[0], text)
     def replace(match):
         """대괄호 안의 S 번호만 변환해 제품명이나 일반 문장은 유지한다."""
         def replace_id(identifier):
@@ -118,7 +134,7 @@ def convert_result(question: str, result: dict, context: FinancialContext, prefi
         retry = (document.get("evaluation") or {}).get("next_query") or (result.get("plan") or {}).get("document_question") or question
     return QuestionFinding(question=question, status=status, summary=summary, numbers=numbers,
         evidence_ids=list(dict.fromkeys([mapping[s] for s in cited] + [s.id for s in sources])), sources=sources,
-        limitations=list(answer.get("limitations", [])), component_status=components,
+        limitations=[remap_mentions(note, mapping) for note in answer.get("limitations", [])], component_status=components,
         unsupported_items=result.get("unsupported_items", []),
         explanation=remap_citations(result.get("document_summary", ""), mapping),
         retry_question=retry if status != "draft" else None,
@@ -172,9 +188,13 @@ def merge_question(previous: QuestionFinding, current: QuestionFinding) -> Quest
         if current.status == "draft":
             merged.retryable = False
     # 새 설명을 얻지 못한 재조사에서도 기존 숫자를 중복해서 붙이지 않는다.
-    merged.summary = "\n".join(s for s in (number_summary(merged.numbers), merged.explanation,
-        "설명 부분은 필요한 근거를 확보하지 못해 확정하지 못했습니다."
-        if merged.component_status.get("explanation") == "unavailable" and merged.numbers else "") if s) or merged.summary
+    pending_note = ""
+    if merged.component_status.get("explanation") == "unavailable":
+        if merged.explanation:
+            pending_note = "위 설명은 확인된 범위만 담았으며 일부 항목은 확인하지 못했습니다."
+        elif merged.numbers:
+            pending_note = "설명 부분은 필요한 근거를 확보하지 못해 확정하지 못했습니다."
+    merged.summary = "\n".join(s for s in (number_summary(merged.numbers), merged.explanation, pending_note) if s) or merged.summary
     return merged
 
 
@@ -240,7 +260,7 @@ def aggregate_questions(subtopic, context, records: list[QuestionFinding], round
 
 def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop_rounds=None,
                          top_k=5, loop_fn=None, account_tool=None, model=None, source_format="xml",
-                         xml_version=1, progress=None):
+                         xml_version=1, progress=None, keep_partial=False):
     """상위 Researcher에 지연 로딩·공통 예산·질문별 다중 도구 조사를 연결한다."""
     from fin_research.research.nodes.researcher import SearchToolCache
     from fin_research.research.loop.tool_graph import run_tool_research
@@ -326,6 +346,8 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                     override = {"status": "ready", "metrics": [], "ratios": [],
                                 "document_question": question, "reason": "숫자는 유지하고 설명만 조사"}
                 options = {"plan_override": override} if override is not None else {}
+                if keep_partial:
+                    options["keep_partial"] = True
                 result = await asyncio.to_thread(run_loop, question, context, tools.persist_directory,
                     max_rounds=rounds, top_k=top_k, budget=budget, account_tool=account_tool, model=model,
                     search_function=sessions[key],

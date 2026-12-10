@@ -66,7 +66,8 @@ def test_statement_scoped_lookup_and_receipt_binding_keep_separate_run_basis():
 
 
 def test_rounded_operand_difference_is_unclear_not_automatically_correct():
-    store=AccountStore(fetch=lambda *a:[row('금융비용',174301418392,'IS','ifrs-full_FinanceCosts',136519592000)])
+    # 정밀 차이는 37,780.2백만원이지만 각각 반올림해 빼면 37,781백만원이 된다(버림 표기도 아니다).
+    store=AccountStore(fetch=lambda *a:[row('금융비용',174300600000,'IS','ifrs-full_FinanceCosts',136520400000)])
     c=claim('금융비용',37781,'백만원',operation='difference',base_item='금융비용',
         text='금융비용 174,301백만원은 전기 136,520백만원보다 37,781백만원 증가했습니다.')
     result=judge(c,store,CORP,2025,RECEIPT)

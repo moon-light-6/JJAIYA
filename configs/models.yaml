@@ -90,14 +90,16 @@ models:
 # temperature를 적으면 그 역할에서만 모델 기본값을 덮어쓴다.
 # GPU 1장으로 vLLM 하나만 띄울 때는 모든 model을 같은 키(예: large)로 바꾸면 된다.
 roles:
-  office_agent:    { model: small }
+  # 구성원 보고·검토는 길어서 모델 기본값(2048~4096)에서 JSON이 잘릴 수 있다.
+  office_agent:    { model: small, max_tokens: 8192 }
   # Deep Research 흐름 (research/nodes)
   clarify:         { model: large }
   brief:           { model: large }
   supervisor:      { model: large }
   compress:        { model: large, temperature: 0.0 }   # 수치·출처 ID를 원문 그대로 유지
   outline:         { model: large }
-  writer:          { model: large, temperature: 0.3 }
+  # 사고 과정이 출력 한도에 포함되는 모델은 4096에서 본문이 문장 중간에 끊긴다.
+  writer:          { model: large, temperature: 0.3, max_tokens: 8192 }
   reviewer:        { model: large, temperature: 0.0 }
 
   # Researcher 내부 루프 (research/loop)

@@ -66,9 +66,35 @@ class TestAliases(unittest.TestCase):
 
     def test_exact_match_only(self):
         self.assertEqual(find_alias("매출").key, "revenue")
-        self.assertIsNone(find_alias("매출원가"))
-        self.assertIsNone(find_alias("매출총이익"))
+        self.assertEqual(find_alias("매출원가").key, "cost_of_sales")  # '매출'에 걸리지 않는다
+        self.assertEqual(find_alias("매출총이익").key, "gross_profit")
+        self.assertIsNone(find_alias("매출원가율"))
         self.assertIsNone(find_alias(""))
+
+
+class TestIncomeAndBalanceAliases(unittest.TestCase):
+    def test_standard_code_finds_company_specific_name(self):
+        for item, account_id, account_nm, sj_div in [
+            ("재고자산", "ifrs-full_Inventories", "유동재고자산", "BS"),
+            ("금융비용", "ifrs-full_FinanceCosts", "금융원가", "CIS"),
+            ("기타수익", "dart_OtherGains", "기타영업외수익", "IS"),
+            ("판관비", "dart_TotalSellingGeneralAdministrativeExpenses", "판매비와관리비", "CIS"),
+        ]:
+            with self.subTest(item=item):
+                value = select_value([row(sj_div, account_id, account_nm, 10.0)], find_alias(item))
+                self.assertEqual((value.amount, value.account_nm), (10.0, account_nm))
+
+    def test_store_falls_back_to_standard_code_only_when_name_is_absent(self):
+        rows = [row("BS", "ifrs-full_Inventories", "유동재고자산", 10.0)]
+        self.assertEqual(AccountStore(fetch=lambda *a: rows).lookup("c", 2025, "재고자산").amount, 10.0)
+        named = rows + [row("BS", "-표준계정코드 미사용-", "재고자산", 12.0, None, 2)]
+        self.assertEqual(AccountStore(fetch=lambda *a: named).lookup("c", 2025, "재고자산").amount, 12.0)
+
+    def test_operating_expense_filed_under_sga_code_is_not_sga(self):
+        total = row("CIS", "dart_TotalSellingGeneralAdministrativeExpenses", "영업비용", 131.0)
+        sga = row("CIS", "-표준계정코드 미사용-", "판매비와관리비", 105.0, None, 2)
+        self.assertEqual(select_value([total, sga], find_alias("판매비와관리비")).amount, 105.0)
+        self.assertIsNone(select_value([total], find_alias("판매비와관리비")))
 
 
 class TestSelectValue(unittest.TestCase):

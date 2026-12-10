@@ -23,7 +23,7 @@ class ResearchToolExecutor:
 
     def __init__(self, context, persist_directory, target, *, account_tool=None, search_function=None,
                  model=None, model_name=None, budget=None, max_rounds=3, top_k=5, progress=None, source_format="xml", xml_version=1,
-                 document_memory=None):
+                 document_memory=None, keep_partial=False):
         """도구와 모델을 주입하고 실제 DB·임베딩은 필요한 단계에서만 준비한다."""
         self.context, self.persist_directory, self.target = context, persist_directory, target
         self.account_tool, self.search_function = account_tool, search_function
@@ -32,6 +32,7 @@ class ResearchToolExecutor:
         self.source_format = source_format
         self.xml_version = xml_version
         self.document_memory = document_memory
+        self.keep_partial = keep_partial
         self.lookup_limitations = []
         self.calculation_limitations = []
         self.calculation_stop_reason = ""
@@ -46,7 +47,25 @@ class ResearchToolExecutor:
             self.account_tool = FinancialAccountTool(PostgresReadOnlyStore(max_rows=1000))
         options={'include_prior_equity':route.include_prior_equity}
         if route.prior_metrics:options['include_prior_metrics']=route.prior_metrics
-        facts = self.account_tool.lookup(self.context, route.lookup_metrics,**options)
+        ambiguous = {}
+        try:
+            facts = self.account_tool.lookup(self.context, route.lookup_metrics,**options)
+        except FinancialDataError as exc:
+            if exc.reason != "ambiguous_data":
+                raise
+            # 계정 하나가 애매하다고 함께 요청한 숫자를 모두 버리지 않는다. 하나씩 다시 읽어 애매한 것만 뺀다.
+            facts = []
+            for metric in route.lookup_metrics:
+                try:
+                    facts += self.account_tool.lookup(self.context, [metric], **options)
+                except FinancialDataError as single:
+                    if single.reason != "ambiguous_data":
+                        raise
+                    ambiguous[metric] = single
+            if not facts:
+                raise exc
+            self.lookup_limitations += [f"{self.context.year}년 {metric} 확인 필요: {reason}"
+                                        for metric, reason in ambiguous.items()]
         for fact in facts:
             allowed_years = [self.context.year]
             if (route.include_prior_equity and fact.metric == "total_equity") or fact.metric in route.prior_metrics:
@@ -58,7 +77,11 @@ class ResearchToolExecutor:
             if len(matches) != 1:
                 if len(matches) > 1:
                     raise FinancialDataError(f"{self.context.year}년 {metric}이 중복됩니다.", "ambiguous_data")
-                self.lookup_limitations.append(f"{self.context.year}년 {metric} 자료가 없습니다.")
+                if metric not in ambiguous:
+                    # 공시 원문에는 있을 수 있으므로 '자료가 없다'고 단정하지 않는다.
+                    from fin_research.tools.financial_catalog import CATALOG
+                    name = CATALOG.get(metric, {}).get("label", metric.removeprefix("account:"))
+                    self.lookup_limitations.append(f"{self.context.year}년 재무 DB 조회에서 '{name}' 계정을 찾지 못했습니다.")
         if not facts:
             raise FinancialDataError("요청한 지표의 자료가 없습니다.")
         return facts
@@ -109,5 +132,5 @@ class ResearchToolExecutor:
             question, self.persist_directory, self.top_k, self.model_name, self.max_rounds,
             model=self.model, search_function=self.search_function, target=self.target,
             budget=self.budget, progress=self.progress,
-            previous_result=self.document_memory,
+            previous_result=self.document_memory, keep_partial=self.keep_partial,
         )

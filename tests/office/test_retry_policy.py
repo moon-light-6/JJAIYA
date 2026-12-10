@@ -83,8 +83,11 @@ def test_report_rewrite_request_is_not_suppressed_by_completed_research():
     run.findings[key][0]['status']='draft'
     issue=Issue(code='report_missing_requirement',detail='보고서에서 확인한 원인을 누락했습니다.',
                 target_key=key,subtopic_ids=['profitability'],retryable=True)
+    assert record(run,'report',Verification(issues=[issue]),lambda *a,**k:None)
+    # 같은 내용이라도 AI 검토 의견이면 재작성을 강제하지 않고 경고로 남긴다.
     result=Verification(details={'guard_llm':{'speech':'작성 보완 필요','issues':[issue.model_dump()]}})
-    assert record(run,'report',result,lambda *a,**k:None)
+    assert not record(run,'report',result,lambda *a,**k:None)
+    assert [i.severity for i in result.issues]==['warning']
 
 
 def test_non_searchable_warning_does_not_repeat_research_but_requires_human_ack(tmp_path):

@@ -61,10 +61,27 @@ class TestPartialAnswerInLoop(unittest.TestCase):
         partial = {**evaluation(True, ids=["S1"]), "missing_items": ["재무활동 현금흐름"]}
         result = run_research_loop("현금흐름 각각 얼마인가?", Path("unused"), max_rounds=2,
                                    model=model_responses(partial, answer("S1")),
-                                   search_function=Mock(return_value=[xml_hit(1)]))
-        self.assertEqual(result["findings"]["status"], "insufficient_evidence")
+                                   search_function=Mock(return_value=[xml_hit(1)]), keep_partial=True)
+        # 찾은 내용은 남기되 완료(draft)로 올리지 않는다.
+        self.assertEqual(result["findings"]["status"], "partial")
+        self.assertEqual(result["findings"]["evidence_ids"], ["S1"])
         self.assertEqual(len(result["evidences"]), 1)
         self.assertIn("재무활동 현금흐름", result["findings"]["limitations"])
+
+    def test_unusable_partial_answer_stays_insufficient(self):
+        partial = {**evaluation(True, ids=["S1"]), "missing_items": ["재무활동 현금흐름"]}
+        result = run_research_loop("현금흐름 각각 얼마인가?", Path("unused"), max_rounds=1,
+                                   model=model_responses(partial, answer("S9")),  # 없는 출처를 인용한 답
+                                   search_function=Mock(return_value=[xml_hit(1)]), keep_partial=True)
+        self.assertEqual(result["findings"]["status"], "insufficient_evidence")
+        self.assertEqual(result["findings"]["evidence_ids"], [])
+
+    def test_default_loop_still_withholds_partial_answer(self):
+        partial = {**evaluation(True, ids=["S1"]), "missing_items": ["재무활동 현금흐름"]}
+        result = run_research_loop("현금흐름 각각 얼마인가?", Path("unused"), max_rounds=1,
+                                   model=model_responses(partial),
+                                   search_function=Mock(return_value=[xml_hit(1)]))
+        self.assertEqual(result["findings"]["status"], "insufficient_evidence")
 
 
 class TestXmlEvidenceInLoop(unittest.TestCase):

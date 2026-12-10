@@ -39,6 +39,53 @@ def collection_text(run: OfficeRun, target: Target) -> str:
     return "\n\n".join(lines)
 
 
+REPORT_NOTE_POINTER = "자동 검증에서 확인이 필요한 항목이 더 있습니다. 보고서 끝의 '검증 결과와 한계'를 참고하세요."
+
+
+def report_notes(issues, subtopic_id):
+    """해당 절에 검증 지적이 있으면 보고서 끝 목록을 안내한다.
+
+    지적문은 내부 코드·주제 키가 섞인 검증 기록이라 본문에 옮기지 않는다. 숫자가 든 지적문을 옮기면
+    최종 검증이 그 숫자를 보고서의 주장으로 읽어 같은 오류가 다시 생기기도 한다.
+    """
+    mine = any(i.found_in != 'agent_statement' and (not i.subtopic_ids or subtopic_id in i.subtopic_ids)
+               for i in issues)
+    return [REPORT_NOTE_POINTER] if mine else []
+
+
+def narrative_only(report: str) -> str:
+    """코드가 DB 값으로 만든 표 절은 수치 장부에서 이미 검증했으므로 주장 검사에서 뺀다.
+
+    검사하는 주장 수에 상한이 있어, 표를 두면 AI가 쓴 문장까지 차례가 오지 않는다.
+    """
+    from fin_research.research.nodes.writer import STATEMENTS_TITLE
+    from .fact_ledger import COVENANT_PREFIX
+    code_sections = (f'## {STATEMENTS_TITLE}', '## 검증된 수치 장부')
+    kept, skipping = [], False
+    for line in report.splitlines():
+        if line.startswith('## '):
+            skipping = line.strip() in code_sections
+        if not skipping and not line.startswith(COVENANT_PREFIX):  # 약정 비교 문장도 코드가 만든다
+            kept.append(line)
+    return '\n'.join(kept)
+
+
+def only_in_research_memo(quote: str, report: str) -> bool:
+    """주장이 코드가 조사 메모를 그대로 붙인 부분에만 있는지 본다.
+
+    작성 AI가 다시 써도 이 부분은 바뀌지 않으므로, 여기의 불일치로 되돌리면 반드시 재실패한다.
+    """
+    body, memo, in_memo = [], [], False
+    for line in report.splitlines():
+        if line.startswith('## '):
+            in_memo = False
+        elif line.startswith(('확인하지 못한 내용:', '확보한 공시 근거로 이 항목을 확인하지 못했습니다')):
+            in_memo = True
+        (memo if in_memo else body).append(line)
+    compact = ''.join(quote.split())
+    return bool(compact) and compact in ''.join(''.join(memo).split()) and compact not in ''.join(''.join(body).split())
+
+
 def verdict_topics(detail, verdict, findings):
     """주장 항목을 조사 숫자와 매칭해 한 숫자의 오류가 네 주제 전체 재조사를 유발하지 않게 한다."""
     from fin_research.verify.accounts import find_alias, normalize_name
@@ -152,9 +199,9 @@ class LiveBackend(MockBackend):
     async def session(self, run: OfficeRun, emit):
         """부서들이 동일한 예산과 준비 자료를 공유하고 모든 종료 경로에서 임시 색인을 닫는다."""
         from .agents import OfficeBudget
-        remaining = max(0.01, run.request.max_execution_seconds - run.usage['execution_seconds'])
-        self.budget = OfficeBudget(max_llm_calls=run.request.max_llm_calls,
-                             max_total_tokens=run.request.max_total_tokens, max_seconds=remaining)
+        remaining = max(0.01, run.limit('max_execution_seconds') - run.usage['execution_seconds'])
+        self.budget = OfficeBudget(max_llm_calls=run.limit('max_llm_calls'),
+                             max_total_tokens=run.limit('max_total_tokens'), max_seconds=remaining)
         self.budget.calls = run.usage['calls']
         self.budget.input_tokens = run.usage['input_tokens']
         self.budget.output_tokens = run.usage['output_tokens']
@@ -243,6 +290,8 @@ class LiveBackend(MockBackend):
                     search_tools=data.search_tools, account_tool=data.account_tool, source_format='xml',
                     xml_version=data.xml_version, questions_per_subtopic=run.request.questions_per_topic,
                     loop_rounds=run.request.loop_rounds,
+                    # 사람이 최종 확인하므로, 일부만 확인된 설명도 버리지 않고 '부분 결과'로 올린다.
+                    keep_partial=True,
                     progress=lambda message, key=target.key: self.emit('tool_progress', target_key=key, message=str(message)))
             researcher = self.researchers[target.key]
             brief = Brief.model_validate(run.plans[target.key])
@@ -293,7 +342,7 @@ class LiveBackend(MockBackend):
             context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
                                       scope=target.scope,rcept_no=target.rcept_no)
             run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(run.evidences.get(target.key,[]),context)]
-            text = run.drafts.get(target.key, '') if final else collection_text(run, target)
+            text = narrative_only(run.drafts.get(target.key, '')) if final else collection_text(run, target)
             path = self.root / target.key / ('draft_pages.json' if final else 'finding_pages.json')
             path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
             with use_run_companies([resolved(target).company_config]):
@@ -313,6 +362,11 @@ class LiveBackend(MockBackend):
                 label = verdict['label']
                 if label != 'match':
                     claim=next((c for c in detail.get('claims',[]) if c['id']==verdict['claim_id']),{})
+                    if label == 'mismatch' and final and only_in_research_memo(claim.get('text', ''), text):
+                        result.issues.append(Issue(code='memo_mismatch', target_key=target.key, category='review_required',
+                              detail='보고서에 그대로 옮긴 조사 메모의 숫자가 DB와 다릅니다. ' + verdict.get('explanation', label),
+                              severity='warning', location=claim.get('text', ''), retryable=False))
+                        continue
                     category=verdict.get('reason_code')
                     from fin_research.tools.financial_expression import resolve_expression,expression_label
                     subject=expression_label(resolve_expression(claim.get('item',''),claim.get('operation','level'),claim.get('base_item'),claim.get('value_kind','level')))
@@ -356,17 +410,20 @@ class LiveBackend(MockBackend):
         reports = {}
         for target in run.request.targets:
             findings = [Finding.model_validate(f) for f in run.findings.get(target.key, [])]
-            notes = [i.detail for i in (run.verification.issues if run.verification else [])
-                     if not i.target_key or i.target_key == target.key]
-            if notes:
-                findings = [f.model_copy(update={'limitations': list(dict.fromkeys(f.limitations + notes))}) for f in findings]
+            issues = [i for i in (run.verification.issues if run.verification else [])
+                      if not i.target_key or i.target_key == target.key]
+            if issues:
+                findings = [f.model_copy(update={'limitations': list(dict.fromkeys(
+                    f.limitations + report_notes(issues, f.subtopic_id)))}) for f in findings]
             state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
             state['fact_ledger']=run.fact_ledger.get(target.key,[])
             state['outline'] = build_outline(state)
             from fin_research.companies import use_run_companies
             with use_run_companies([resolved(target).company_config]):
                 result = await writer_node(state, self.config(run, target))
-            reports[target.key] = result.update['report']
+            from .fact_ledger import add_covenant_lines, covenant_lines
+            reports[target.key] = add_covenant_lines(result.update['report'], covenant_lines(
+                run.fact_ledger.get(target.key, []), run.evidences.get(target.key, []), target.fiscal_year))
         return reports
 
 

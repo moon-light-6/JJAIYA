@@ -481,7 +481,7 @@ def make_document_researcher(
 
 def make_loop_researcher(*, search_tools=None, questions_per_subtopic=None, loop_rounds=None,
                          top_k=5, loop_fn=None, tool_loop_fn=None, account_tool=None, model=None,
-                         source_format="xml", xml_version=1, progress=None):
+                         source_format="xml", xml_version=1, progress=None, keep_partial=False):
     """기본은 다중 도구 조사로 연결하고 loop_fn을 명시한 기존 문서 어댑터도 보존한다."""
     if loop_fn is not None:
         # 기존 문서 전용 루프와 테스트 주입 방식은 명시적으로 선택할 수 있게 보존한다.
@@ -491,4 +491,4 @@ def make_loop_researcher(*, search_tools=None, questions_per_subtopic=None, loop
     return make_tool_researcher(search_tools=search_tools, questions_per_subtopic=questions_per_subtopic,
                                 loop_rounds=loop_rounds, top_k=top_k, loop_fn=tool_loop_fn,
                                 account_tool=account_tool, model=model, source_format=source_format,
-                                xml_version=xml_version, progress=progress)
+                                xml_version=xml_version, progress=progress, keep_partial=keep_partial)

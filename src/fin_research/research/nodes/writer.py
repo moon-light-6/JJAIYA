@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from decimal import Decimal
 from typing import Literal
@@ -26,6 +27,25 @@ from fin_research.research.text_checks import citations_in, numbers_in
 # 검사
 
 CONCLUSION_MAX_SENTENCES = 3
+TRUNCATED_MARK = " [[잘림]]"  # 출력 한도에 걸려 끊긴 답. 검사에서 걸러 다시 쓰게 한다.
+# 조사 과정의 내부 기록이라 보고서의 '확인하지 못한 내용'에 싣지 않는다.
+_INTERNAL_NOTE = re.compile(r"^(조사 종료 이유:|본 답변은|미해결 질문:)|확인용\)?\.?$|DB 대조값")
+# 일부 모델이 본문 대신 회의 발언 형식으로 답할 때 붙이는 자기소개
+_SELF_INTRO = re.compile(r"^\s*[A-F]\s*(?:\([^)]*\))?\s*(?:의견)?입니다\.\s*(?:[^.]*?(?:작성합니다|작성하였습니다|작성했습니다)\.\s*)?")
+
+
+def unwrap_reply(text: str) -> str:
+    """{"speech": "..."} 형식의 답에서 본문만 꺼낸다. 꺼낼 수 없으면 그대로 두고 검사에서 거른다."""
+    body = re.sub(r"^```(?:json)?\s*|\s*```$", "", text.strip())
+    if not body.startswith("{"):
+        return text
+    try:
+        speech = json.loads(body, strict=False)["speech"]
+    except (ValueError, KeyError, TypeError):
+        return text
+    return _SELF_INTRO.sub("", speech).strip() if isinstance(speech, str) else text
+
+
 # 문장 끝: 한글 바로 뒤의 마침표·물음표·느낌표 ('10.06%' 같은 소수점은 제외)
 _SENTENCE_END = re.compile(r"(?<=[가-힣])[.!?](?=\s|$)")
 
@@ -34,6 +54,13 @@ def sentence_count(text: str) -> int:
     """'~습니다.'로 끝나는 문장 수. 마침표 없이 끝난 마지막 문장도 센다."""
     text = text.strip()
     return len(_SENTENCE_END.findall(text)) + (1 if text and not text.endswith((".", "!", "?")) else 0)
+
+
+def denies_computed_ratio(note: str, facts) -> bool:
+    """문서 검색에서 못 찾았다는 메모라도, DB로 이미 계산한 비율을 낼 수 없다고 쓰면 보고서가 모순된다."""
+    if not re.search(r"(산출|제시|계산)할 수 없", note):
+        return False
+    return any(f.get("unit") == "%" and f.get("verification") == "verified" and f["label"] in note for f in facts)
 
 
 def check_section(written: str, source_text:str, allowed_ids: set[str], allow_numbers: bool = True,
@@ -54,6 +81,10 @@ def check_section(written: str, source_text:str, allowed_ids: set[str], allow_nu
         problems.append(f"입력에 없는 출처:{','.join(sorted(bad_ids))}")
     if not written.strip():
         problems.append("빈 답변")
+    if TRUNCATED_MARK in written:
+        problems.append("답변이 중간에 끊겼습니다. 더 짧게 쓰세요")
+    if written.lstrip().startswith(("{", "```")):
+        problems.append("JSON이나 코드 블록이 아니라 본문 문장만 쓰세요")
     if '[[FACT:' in written:
         problems.append('등록되지 않았거나 잘못된 사실 참조')
     return problems
@@ -159,7 +190,7 @@ def statements_section(findings: list[Finding]) -> str:
                     continue
                 first = numbers.setdefault(number.metric, number)
                 if first is not number and Decimal(first.value) != Decimal(number.value):
-                    conflicts.append(CATALOG.get(number.metric, {}).get("label", number.metric))
+                    conflicts.append(CATALOG.get(number.metric, {}).get("label", number.metric.removeprefix("account:")))
     if not numbers:
         return "DART 재무제표 DB에서 확인한 계정값이 없습니다."
 
@@ -175,7 +206,7 @@ def statements_section(findings: list[Finding]) -> str:
         lines += ["", f"### {STATEMENT_ORDER.get(sj_div, '기타')}", "",
                   f"| 계정 | {context.year}년 | DART 계정명 | 출처 |", "|---|---:|---|---|"]
         for number in groups[sj_div]:
-            label = CATALOG.get(number.metric, {}).get("label", number.metric)
+            label = CATALOG.get(number.metric, {}).get("label", number.metric.removeprefix("account:"))
             ids = ", ".join(dict.fromkeys(number.source_ids))
             lines.append(f"| {label} | {_won_text(number.value)} | {number.account_name or '-'} | "
                          f"{f'[{ids}]' if ids else '-'} |")
@@ -199,7 +230,9 @@ async def write_one(llm,system:str,title: str, source: str, company: str, years:
             "위 답변이 검사를 통과하지 못했습니다: " + "; ".join(problems)
             + "\n규칙을 지켜 섹션 본문을 다시 쓰세요. 입력에 없는 숫자·출처는 쓰지 마세요.")]
     response=await llm.ainvoke(messages)
-    return message_text(response).strip()
+    meta = getattr(response, "response_metadata", None) or {}
+    cut = meta.get("stop_reason") == "max_tokens" or meta.get("finish_reason") == "length"
+    return unwrap_reply(message_text(response).strip()) + (TRUNCATED_MARK if cut else "")
 
 async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True,
                         allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None, fact_ledger=None):
@@ -267,7 +300,9 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         fallback = "\n".join(f.summary for f in findings)
         text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
                                             fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
-        notes = list(dict.fromkeys(note for f in findings for note in f.limitations))
+        notes = list(dict.fromkeys(note.replace("account:", "").replace(" 표준 ID를 지정하세요.", "")
+                                   for f in findings for note in f.limitations
+                                   if not _INTERNAL_NOTE.search(note) and not denies_computed_ratio(note, facts)))
         if any(f.status == "partial" for f in findings):
             text = "부분 확인된 결과입니다.\n\n" + text
         if notes:
@@ -318,7 +353,8 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
     if facts:lines+=['',ledger_table(facts)]
     for section in outline.sections:
         lines += ["", f"## {section.title}", "", written[section.title]]
-    update: dict = {"report": "\n".join(lines) + "\n", "step": "writer"}
+    report = re.sub(r"(\[S\d+\])(?:[ \t]*\1)+", r"\1", "\n".join(lines))  # 코드와 모델이 같은 출처를 겹쳐 붙인다
+    update: dict = {"report": report + "\n", "step": "writer"}
     if warnings:
         update["errors"] = warnings
     return Command(update=update, goto=END)

@@ -11,6 +11,7 @@ from .models import Decision, HumanContribution, Issue, OfficeRequest, OfficeRun
 from .organization import AGENT_IDS, DEPARTMENTS, organization
 from .guard import GuardRejected
 from .retry_policy import pending_finding, normalize_issue
+from .verification_policy import advisory
 from .store import Conflict, RunStore
 
 
@@ -65,9 +66,11 @@ def assemble(run: OfficeRun) -> str:
             lines.append(f"- [{target.key}.{item['evidence_id']}] {item['source_file']} / {location}")
             if item['evidence_id'] in used and item.get('text'):
                 lines.extend('> ' + line for line in item['text'].splitlines())
-    if run.verification and run.verification.issues:
+    # 구성원 발언의 실수는 검증 기록에만 남기고 보고서에는 싣지 않는다.
+    issues = [i for i in run.verification.issues if i.found_in != 'agent_statement'] if run.verification else []
+    if issues:
         lines += ['', '## 검증 결과와 한계', '']
-        lines += [f'- {i.code}: {i.detail}' for i in run.verification.issues]
+        lines += [f'- {i.code}: {i.detail}' for i in issues]
     return '\n'.join(lines) + '\n'
 
 
@@ -102,11 +105,10 @@ class OfficeService:
 
     async def action(self, run: OfficeRun, department: str, work: str, function):
         """부서장·구성원·업무 ID와 결과 상태를 기록하고 누적 작업 한도를 적용한다."""
-        req = run.request
-        if run.usage['department_actions'] >= req.max_department_actions:
+        if run.usage['department_actions'] >= run.limit('max_department_actions'):
             raise OfficeLimit('부서 작업 횟수 한도에 도달했습니다.')
-        if (run.usage['calls'] >= req.max_llm_calls or run.usage['total_tokens'] >= req.max_total_tokens
-                or run.usage['execution_seconds'] >= req.max_execution_seconds):
+        if (run.usage['calls'] >= run.limit('max_llm_calls') or run.usage['total_tokens'] >= run.limit('max_total_tokens')
+                or run.usage['execution_seconds'] >= run.limit('max_execution_seconds')):
             raise OfficeLimit('모델 호출·토큰·실행 시간 한도에 도달했습니다.')
         run.usage['department_actions'] += 1
         task_id = f"{run.run_id}:r{run.revision}:a{run.usage['department_actions']}"
@@ -128,7 +130,7 @@ class OfficeService:
         backend = self.backend_factory(run.request.mode)
         started = time.monotonic()
         try:
-            remaining = max(0.01, run.request.max_execution_seconds - run.usage['execution_seconds'])
+            remaining = max(0.01, run.limit('max_execution_seconds') - run.usage['execution_seconds'])
             async with asyncio.timeout(remaining):
                 async with backend.session(run, lambda kind, **data: self.emit(run, kind, **data)):
                     await operation(backend)
@@ -219,6 +221,10 @@ class OfficeService:
                 run.revision += 1
                 run.status = 'planning' if stage == 'plan' else 'needs_revision'
                 run.drafts, run.report, run.verification = {}, '', None
+                if stage == 'final':
+                    # 사람이 보완을 요청한 새 작업이므로 한도를 새로 준다.
+                    run.budget_offset = {k: run.usage[k] for k in
+                                         ('calls', 'total_tokens', 'department_actions', 'execution_seconds')}
             self.store.save(run)
         return self.store.get(run_id)
 
@@ -312,7 +318,8 @@ class OfficeService:
                     run.status = 'verifying'
                 verification = await self.guarded(run, backend, 'collection', collect)
                 # Guard② 통과 후 회의한다. 회의 제안 자체는 Guard 판정과 별도로 기록한다.
-                recommendations = [normalize_issue(run, i) for i in await backend.meeting(run, 'intermediate')]
+                # 회의 권고도 AI 의견이라 최종 승인을 막지 않는다. 추가 조사 요청(retryable)은 유지한다.
+                recommendations = [advisory(normalize_issue(run, i)) for i in await backend.meeting(run, 'intermediate')]
                 verification.issues.extend(recommendations)
                 run.verification = verification
                 pending = {}

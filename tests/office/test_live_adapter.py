@@ -124,5 +124,6 @@ def test_writer_receives_verification_limitations(monkeypatch):
         async with backend.session(run, lambda *a, **k: None):
             reports = await backend._write_tools(run)
         assert reports[run.request.targets[0].key] == '# 합성 보고서'
-        assert '원인 해석 미검증' in received[0].limitations
+        from sai_research_office.backends import REPORT_NOTE_POINTER
+        assert REPORT_NOTE_POINTER in received[0].limitations
     asyncio.run(check())

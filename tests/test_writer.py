@@ -141,6 +141,25 @@ class TestWriterNode(unittest.TestCase):
         self.assertNotIn("errors", out.update)
         self.assertEqual(out.goto, "__end__")
 
+    def test_answer_cut_off_by_output_limit_is_rewritten(self):
+        calls = []
+
+        class CutOnce:
+            async def ainvoke(self, messages):
+                calls.append(len(messages))
+                if len(calls) == 1:
+                    return AIMessage("경영진은 주문 이연을 매출 감", response_metadata={"stop_reason": "max_tokens"})
+                return AIMessage("경영진은 주문 이연을 매출 감소 원인으로 설명했습니다. [S2]")
+
+        text, warning = asyncio.run(writer.write_checked(CutOnce(), "SYSTEM", "요약", "[S2]", {"S2"}, "대체", "회사", "2025"))
+        self.assertEqual(text, "경영진은 주문 이연을 매출 감소 원인으로 설명했습니다. [S2]")
+        self.assertIn("중간에 끊겼습니다", warning)
+
+    def test_repeated_citation_is_written_once(self):
+        out, _ = run_writer({**GOOD, "리스크": "소송 49건(소송가액 8,947백만원)이 계류 중입니다. [S1] [S1]"})
+        self.assertNotIn("[S1] [S1]", out.update["report"])
+        self.assertIn("계류 중입니다. [S1]", out.update["report"])
+
     def test_section_without_evidence_does_not_call_llm(self):
         out, calls = run_writer(GOOD)
         self.assertNotIn("재무 안정성", calls)
@@ -277,3 +296,19 @@ class TestGraphEndToEnd(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyFormatTest(unittest.TestCase):
+    def test_chat_style_json_reply_becomes_plain_body(self):
+        reply = ('```json\n{"speech": "F(보고서 작성 및 편집 담당)입니다. 요청하신 수익성 섹션을 작성합니다. '
+                 '매출액이 늘었습니다 [S2].", "questions": []}\n```')
+        self.assertEqual(writer.unwrap_reply(reply), "매출액이 늘었습니다 [S2].")
+        self.assertEqual(writer.unwrap_reply("매출액이 늘었습니다 [S2]."), "매출액이 늘었습니다 [S2].")
+
+    def test_unreadable_json_is_not_published(self):
+        self.assertTrue(check_section('{"speech": "끊긴 답', "", set()))
+
+    def test_note_denying_a_computed_ratio_is_dropped(self):
+        facts = [{"label": "유동비율", "unit": "%", "verification": "verified"}]
+        self.assertTrue(writer.denies_computed_ratio("합계가 없어 유동비율 수치를 제시할 수 없습니다.", facts))
+        self.assertFalse(writer.denies_computed_ratio("이자보상배율은 산출할 수 없습니다.", facts))

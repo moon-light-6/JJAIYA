@@ -44,6 +44,62 @@ def draft(text, item="영업이익", value=None, unit=None, page=None, **kw):
     return ClaimDraft(text=text, item=item, value=value, unit=unit, page=page, **kw)
 
 
+class TestMixedAmountNotations(unittest.TestCase):
+    """한 문장에 '11억원'과 '5,406백만원'이 섞여도 다른 항목의 금액을 가져오지 않는다."""
+
+    FLOW = "영업이익 11억원에 기타수익 5,406백만원, 기타비용 5,695백만원, 지분법손익 (384)백만원이 반영됩니다."
+    LOSS = "영업이익(1,145,784,823원, 약 11억원)에서 당기순이익(102,420,702,080원 적자)까지"
+
+    def check(self, text, item, value, unit, expected=None):
+        filled = fill_value(draft(text, item=item, value=value, unit=unit))
+        self.assertEqual((filled.value, filled.unit), expected or (value, unit))
+
+    def test_correct_values_are_kept(self):
+        self.check(self.FLOW, "기타수익", 5406.0, "백만원")
+        self.check(self.FLOW, "기타비용", 5695.0, "백만원")
+        self.check(self.FLOW, "지분법손익", -384.0, "백만원")
+        self.check(self.LOSS, "당기순이익", -102420702080.0, "원")
+        self.check(self.FLOW, "영업이익", 11.0, "억원")
+
+    def test_empty_value_is_not_borrowed_from_another_item(self):
+        self.check(self.FLOW, "기타수익", None, None)
+        self.check(self.FLOW, "영업이익", None, None, expected=(11.0, "억원"))
+
+
+class TestTruncatedResponse(unittest.TestCase):
+    """숫자가 많아 응답이 잘리면 묶음을 나눠 다시 뽑는다."""
+
+    def extract(self, lines, limit):
+        calls = []
+
+        async def fake(llm, messages, schema, max_retries=2):
+            body = messages[-1].content.split("보고서 내용:\n")[1]
+            numbers = [line for line in body.splitlines() if line.startswith("항목")]
+            calls.append(len(numbers))
+            if len(numbers) > limit:
+                raise claim_extract.OutputParseError("JSON 문법 오류", "{")
+            return schema(claims=[draft(line) for line in numbers])
+
+        batch = "\n".join(["[p.1]", *(f"항목{n}: {n}원" for n in range(lines))])
+        with patch.object(claim_extract, "ainvoke_structured", fake):
+            results = asyncio.run(claim_extract._extract_batches(None, "s", "회사", [batch], 1))
+        return results[0], calls
+
+    def test_split_until_the_response_fits(self):
+        result, calls = self.extract(lines=60, limit=20)
+        self.assertEqual([c.text for c in result.claims], [f"항목{n}: {n}원" for n in range(60)])
+        self.assertGreater(len(calls), 1)
+
+    def test_short_batch_reports_the_error(self):
+        result, calls = self.extract(lines=5, limit=0)
+        self.assertIsInstance(result, claim_extract.OutputParseError)
+        self.assertEqual(len(calls), 1)
+
+    def test_second_half_keeps_the_page_mark(self):
+        halves = claim_extract.split_batch("\n".join(["[p.3]", *(f"줄{n}" for n in range(20))]))
+        self.assertTrue(all(h.startswith("[p.3]\n") for h in halves))
+
+
 class TestPages(unittest.TestCase):
     def test_load_pages_from_api_json_skips_blank(self):
         data = {"pages": [
@@ -282,3 +338,23 @@ def test_explicit_previous_period_change_keeps_previous_period():
                    item='매출액',value=100,unit='억원',period='prior')
     result=classify_change(raw)
     assert result.value_kind=='change' and result.value==-100 and result.period=='prior'
+
+
+def test_covenant_limit_is_not_checked_as_an_actual_figure():
+    text = "부채비율 200% 이하 유지 약정이 있으나 부채비율은 212.62%입니다."
+    drafts = [draft(text, item="부채비율", value=200, unit="%", page=1),
+              draft(text, item="부채비율", value=212.62, unit="%", page=1)]
+    kept, _ = postprocess(drafts, [(1, text)], max_claims=10)
+    assert [d.value for d in kept] == [212.62]
+
+
+def test_amount_in_billions_is_not_replaced_by_another_amount():
+    """'전기 1,979십억 원'이라는 전기 주장을 같은 문장의 당기 '2조 2,081억 원'으로 덮어쓰지 않는다."""
+    text = "영업이익은 전년 대비 11.6% 증가한 2조 2,081억 원(표상 2,208십억 원)으로, 전기 1,979십억 원에서 늘어났습니다."
+    drafts = [draft(text, value=1979, unit="십억원", page=1, year=2024, period="prior")]
+    kept, _ = postprocess(drafts, [(1, text)], max_claims=10)
+    assert [(d.value, d.unit, d.period) for d in kept] == [(1979, "십억원", "prior")]
+    cost = "영업비용이 전년 대비 12.2% 증가한 9.8조원(9,826.9십억 원, 전기 8,758.5십억 원)을 기록했습니다."
+    kept, _ = postprocess([draft(cost, item="영업비용", value=8758.5, unit="십억원", page=1, period="prior")],
+                          [(1, cost)], max_claims=10)
+    assert kept[0].value == 8758.5

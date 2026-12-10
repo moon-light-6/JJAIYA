@@ -36,6 +36,7 @@ from fin_research.verify.state import (
 
 DEFAULTS = {"max_claims": 40, "max_concurrent_extract": 4, "batch_max_chars": 6000}
 BUDGET_EXCEEDED_MARK = "[예산 초과]"
+MIN_SPLIT_LINES = 12  # 이보다 짧은 묶음은 길이 문제가 아니므로 나누지 않는다
 
 Page = tuple[int, str]  # (쪽 번호, 텍스트)
 
@@ -154,6 +155,18 @@ def korean_amounts(text: str) -> list[tuple[float, str]]:
     return [(s.value, s.unit) for s in _amount_spans(text)]
 
 
+# 조·억·만 없이 적은 금액: '5,406백만원', '(384)백만원', '102,420,702,080원'
+_PLAIN_AMOUNT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*\)?\s*(백만\s*원|십억\s*원|천\s*원|원)")
+
+
+def _written_as_is(text: str, value: float, unit: str | None) -> bool:
+    """LLM이 읽은 값이 그 단위 그대로 문장에 적혀 있는지."""
+    canonical = normalize_unit(unit)
+    return any(normalize_unit(found.replace(" ", "")) == canonical
+               and Decimal(number.replace(",", "")) == abs(Decimal(str(value)))
+               for number, found in _PLAIN_AMOUNT.findall(text))
+
+
 def amount_for_item(text: str, item: str) -> tuple[float, str] | None:
     """문장에서 이 항목의 금액. 금액이 하나면 그것, 여럿이면 항목 이름 바로 뒤의 첫 금액.
 
@@ -161,7 +174,8 @@ def amount_for_item(text: str, item: str) -> tuple[float, str] | None:
     항목 이름이 문장에 없으면(매출액 ↔ '영업수익(매출)') 정할 수 없어 None.
     """
     spans = _amount_spans(text)
-    if len(spans) == 1:
+    # '영업이익 11억원에 기타수익 5,406백만원'처럼 다른 표기의 금액이 있으면 하나뿐이라고 보지 않는다.
+    if len(spans) == 1 and not _PLAIN_AMOUNT.search(text):
         return spans[0].value, spans[0].unit
     position = text.find(item.strip()) if item and item.strip() else -1
     if position < 0:
@@ -192,6 +206,9 @@ def fill_value(draft: ClaimDraft) -> ClaimDraft:
     """
     # 금액 단위이거나 값이 비어 있을 때만 바로잡는다. 단위 없는 숫자(비율일 수 있음)는 건드리지 않는다.
     if normalize_unit(draft.unit) not in UNIT_SCALE and draft.value is not None:
+        return draft
+    # 원·백만원·십억원으로 적힌 값을 옳게 읽었으면 같은 문장의 억 단위 금액(다른 항목)으로 덮어쓰지 않는다.
+    if draft.value is not None and _written_as_is(draft.text, draft.value, draft.unit):
         return draft
     spans = _amount_spans(draft.text)
     # LLM이 '41조 845억'을 41조와 845억 두 주장으로 쪼갠 경우 → 둘 다 전체 금액으로 (dedupe가 하나로 합친다)
@@ -243,6 +260,16 @@ def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
     return kept
 
 
+_BOUND = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|조원|억원|억|백만원|천원|원|배)?\s*(?:이하|이상|미만|이내)")
+
+
+def is_covenant_limit(draft: ClaimDraft) -> bool:
+    """'부채비율 200% 이하 유지' 같은 약정 기준값. 회사의 실제 수치가 아니므로 DB와 대조하지 않는다."""
+    if draft.value is None or not re.search(r"약정|유지|기한의\s*이익", draft.text):
+        return False
+    return any(float(number.replace(",", "")) == abs(draft.value) for number in _BOUND.findall(draft.text))
+
+
 def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int, coverage=None) -> tuple[list[ClaimDraft], list[str]]:
     """ground → fill → dedupe → 개수 제한. (남은 주장, 안내 메시지)."""
     by_page = dict(pages)
@@ -250,7 +277,7 @@ def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int, co
     notes: list[str] = []
     if len(grounded) < len(drafts):
         notes.append(f"claim_extract: 원문에서 찾지 못한 주장 {len(drafts) - len(grounded)}개를 제외했습니다.")
-    unique = dedupe([classify_change(fill_value(d)) for d in grounded])
+    unique = dedupe([d for d in (classify_change(fill_value(d)) for d in grounded) if not is_covenant_limit(d)])
     if coverage is not None:
         coverage.update(extracted=len(drafts),grounded=len(grounded),unique=len(unique),
                         selected=min(len(unique),max_claims),omitted=max(0,len(unique)-max_claims),
@@ -283,13 +310,38 @@ def _stop(errors: list[str], **update) -> Command:
     return Command(update={"claims": [], "errors": errors,'warnings':[],'coverage':{'selected':0}, "step": "claim_extract", **update}, goto="aggregate")
 
 
+_PAGE_MARK = re.compile(r"^\[p\.\d+\]$")
+
+
+def split_batch(batch: str) -> list[str]:
+    """묶음을 줄 경계에서 둘로 나눈다. 뒤쪽에도 쪽 표시를 붙인다. 너무 짧으면 빈 목록."""
+    lines = [line for line in batch.splitlines() if line.strip()]
+    if len(lines) < MIN_SPLIT_LINES:
+        return []
+    middle = len(lines) // 2
+    marks = [line for line in lines[:middle] if _PAGE_MARK.match(line)]
+    second = lines[middle:]
+    if marks and not _PAGE_MARK.match(second[0]):
+        second = [marks[-1], *second]
+    return ["\n".join(lines[:middle]), "\n".join(second)]
+
+
 async def _extract_batches(llm, system: str, company: str, batches: list[str], concurrency: int):
     semaphore = asyncio.Semaphore(max(1, concurrency))
 
     async def run(batch: str) -> ClaimExtraction:
-        async with semaphore:
-            messages = [SystemMessage(system), HumanMessage(f"기업: {company}\n\n보고서 내용:\n{batch}")]
-            return await ainvoke_structured(llm, messages, ClaimExtraction)
+        # 숫자가 많은 묶음은 응답이 출력 길이 제한에서 잘려 JSON이 깨진다. 같은 입력은 다시 보내도
+        # 잘리므로 나눌 수 있으면 재시도 없이 반으로 나눠 뽑는다. 더 나눌 수 없으면 재시도 후 오류를 남긴다.
+        halves = split_batch(batch)
+        try:
+            async with semaphore:
+                messages = [SystemMessage(system), HumanMessage(f"기업: {company}\n\n보고서 내용:\n{batch}")]
+                return await ainvoke_structured(llm, messages, ClaimExtraction, max_retries=0 if halves else 2)
+        except OutputParseError:
+            if not halves:
+                raise
+        parts = [await run(half) for half in halves]
+        return ClaimExtraction(claims=[claim for part in parts for claim in part.claims])
 
     return await asyncio.gather(*(run(b) for b in batches), return_exceptions=True)
 

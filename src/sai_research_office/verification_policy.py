@@ -14,6 +14,11 @@ CODE_CATEGORIES={'verdict_not_found':'missing_data','verdict_unverifiable':'unsu
                  'note_unverified':'unclear_basis'}
 
 
+def advisory(issue):
+    """AI 검토 지적은 경고로 남긴다. 실행·승인을 막는 것은 코드가 확인한 오류다(사람 총괄 결정)."""
+    return issue.model_copy(update={'severity':'warning'})
+
+
 def classify_issue(run, issue, stage='collection'):
     """기존 코드도 수용하며 필수 검증의 누락은 차단하고 선택 항목의 한계는 경고로 남긴다."""
     category=issue.category if issue.category!='unspecified' else CODE_CATEGORIES.get(issue.code,'unspecified')
@@ -21,6 +26,9 @@ def classify_issue(run, issue, stage='collection'):
         category=CODE_CATEGORIES[issue.code]
     if issue.code in ACTUAL_CODES:
         return issue.model_copy(update={'category':'actual_error','severity':'blocking'})
+    # 구성원 발언의 실수는 보고서 재료가 아니므로 기록만 한다. 코드가 판정한 위의 오류는 낮추지 않는다.
+    if issue.found_in=='agent_statement':
+        return issue.model_copy(update={'category':'review_required','severity':'warning','retryable':False})
     if category=='unspecified' and '검증 지원 항목이 아닙니다' in issue.detail:
         category='unsupported'
     if category=='actual_error':

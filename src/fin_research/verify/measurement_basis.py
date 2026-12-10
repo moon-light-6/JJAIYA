@@ -1,7 +1,15 @@
 """금액·손익 기여·현금흐름 조정을 구분한다. 손실이라는 단어만 보고 모든 금액을 음수로 만들지 않는다."""
 import re
 from decimal import Decimal,ROUND_HALF_UP
+from fin_research.tools.financial_expression import resolve_expression
 from fin_research.verify.accounts import find_alias
+
+# 현금이 나가기만 하는 계정.
+_OUTFLOW_ID = re.compile(r'^(?:ifrs-full|dart)_(?:Purchase|AcquisitionOf|Repayments?Of|PaymentsOf|PaymentsFor|PaymentFor|PaymentsTo|'
+                         r'CashPayments|CashOutflow|CashFlowsUsedInObtainingControl|DividendsPaid|InterestPaid|IncomeTaxesPaid)')
+_OUTFLOW_NAME = re.compile(r'(?:취득|상환|지급|납부)(?:액)?$')  # 표준 계정 코드가 없는 행
+# 순액이라 반대 방향(수입)일 수 있는 계정
+_NET_ID = re.compile(r'PaidRefund|ObtainingControl')
 
 
 def statement_basis(claim):
@@ -38,7 +46,21 @@ def comparable_amount(claim,found):
     signed_effect=claim.value_role=='signed_effect' or (claim.value_role=='unknown' and basis=='NOTE' and re.search(r'순손익\s*표',claim.text))
     if signed_effect and not is_adjustment:
         if re.search(r'비용|차손|손실',claim.item):amount=-abs(amount)
-    return amount
+    return outflow_amount(claim,found,amount)
+
+
+def outflow_amount(claim,found,amount):
+    """현금흐름표의 지출 금액은 부호가 표기 방식이다. 원문은 (100)으로, DB는 보통 100으로 적는다."""
+    if found.sj_div!='CF' or claim.value is None:return amount
+    identifier=found.account_id or ''
+    standard=identifier.startswith(('ifrs-full_','dart_'))
+    name=re.sub(r'\s','',found.account_nm or '')
+    if not (_OUTFLOW_ID.search(identifier) if standard else _OUTFLOW_NAME.search(name)):return amount
+    # 증감액·증감률은 부호가 늘었는지 줄었는지를 뜻하므로 바꾸지 않는다.
+    if resolve_expression(claim.item,claim.operation,claim.base_item,claim.value_kind).operation!='level':return amount
+    if claim.value<0:return -abs(amount)
+    # 환급이 섞일 수 있는 순액 계정은 DB의 음수를 양수 주장에 맞추지 않는다.
+    return amount if _NET_ID.search(identifier) else abs(amount)
 
 
 def result_loss(claim):

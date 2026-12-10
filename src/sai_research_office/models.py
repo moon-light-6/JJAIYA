@@ -42,8 +42,8 @@ class OfficeRequest(Contract):
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
-    max_total_tokens: int = Field(default=3000000, ge=1, le=10000000)
-    max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
+    max_total_tokens: int = Field(default=5000000, ge=1, le=10000000)
+    max_execution_seconds: int = Field(default=3600, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
     meeting_followups: int = Field(default=4, ge=0, le=12)
@@ -95,6 +95,9 @@ class Issue(Contract):
     category: Literal['unspecified','actual_error','missing_data','unsupported','unclear_basis','review_required'] = 'unspecified'
     subject: str = ''
     location: str = ''
+    found_in: Literal['artifact', 'agent_statement'] = Field(default='artifact',
+        description="문제가 구성원의 발언·부서 보고(department_reports, 회의 발언)에만 있고 findings·fact_ledger·drafts에는 "
+                    "없으면 'agent_statement', 조사 결과나 보고서에 있으면 'artifact'.")
 
 
 class Verification(Contract):
@@ -137,4 +140,15 @@ class OfficeRun(Contract):
         "department_actions": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0,
         "total_tokens": 0, "execution_seconds": 0.0,
     })
+    budget_offset: dict[str, float] = Field(default_factory=dict)  # 마지막 보고서 보완 요청 시점의 사용량
     error: dict | None = None
+
+    def limit(self, name: str):
+        """요청의 한도는 조사 대상 하나 기준이라 대상 수만큼 늘린다.
+
+        보완 요청 이후에는 그 시점의 사용량에 더해, 보고서 보완이 첫 작업의 남은 한도에 막히지 않게 한다.
+        """
+        used = {'max_llm_calls': 'calls', 'max_total_tokens': 'total_tokens',
+                'max_department_actions': 'department_actions', 'max_execution_seconds': 'execution_seconds'}[name]
+        base = getattr(self.request, name) * len(self.request.targets)
+        return base + type(base)(self.budget_offset.get(used, 0))

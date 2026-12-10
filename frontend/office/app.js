@@ -131,7 +131,7 @@ function showGuard(run) {
     paragraph(card, (g.stage === 'plan' ? 'Python 계획 형식·대상 검사: ' : 'Python 기반 수치·출처 검사: ') + (g.python.passed ? '통과' : '실패'));
     if (g.stage === 'plan') paragraph(card, '계획 단계에서는 조사 범위와 업무 명령을 검사합니다. 실제 자료 수집과 재무 수치 검증은 사람의 계획 승인 후 진행합니다.');
     paragraph(card, ((g.mode || run.request.mode) === 'mock' ? '모의 의미 검토: ' : 'LLM 검토: ') +
-      (g.llm.executed ? (g.llm.passed ? '통과' : '실패') : (g.llm.enabled ? '선행 검사 실패로 실행하지 않음' : '추가 의미 검토 꺼짐')));
+      (g.llm.executed ? (g.llm.passed ? '통과' : '실패') : (g.llm.enabled ? '이번 검사에서는 실행하지 못함' : '추가 의미 검토 꺼짐')));
     const allIssues = [...(g.python.issues || []),...(g.llm.review?.issues || [])];
     const limitations = allIssues.filter(i => ['missing_data','unsupported','unclear_basis','review_required'].includes(i.category));
     if (g.passed && limitations.length) paragraph(card, '진행 가능한 상태입니다. 검증 불가·한계 항목까지 검증되었다는 의미는 아닙니다.');
@@ -172,6 +172,8 @@ function eventText(e, run) {
     case 'verification_result': return (e.stage === 'report' ? '보고서' : '수집 자료') + ' 검증 완료 · 지적 사항 ' + number(e.result?.issues?.length) + '건';
     case 'research_skipped': return (e.agent_id || '조사 담당') + ' 재실행 생략: ' + e.reason;
     case 'research_requested': return '부족한 근거에 대해 추가 조사를 요청했습니다.';
+    case 'agent_reply_skipped': return 'AI 답변을 처리하지 못해 건너뛰고 계속 진행합니다. (' + e.error_type + ')';
+    case 'meeting_failed': return '회의 답변을 처리하지 못해 회의 권고 없이 계속 진행합니다. (' + e.error_type + ')';
     case 'execution_stopped': return statusNames[e.status] || '실행이 중단되었습니다.';
     case 'agent_task_started': case 'task_started': return actor + ' 업무를 시작했습니다.' + (e.work ? ' ' + e.work : '');
     case 'agent_task_completed': case 'task_completed': return actor + ' 업무를 완료했습니다.';

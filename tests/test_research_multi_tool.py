@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "src"))
 from evaluation.loop_fixture_runner import FixtureModel
 from fin_research.llm.budget import Budget, BudgetExceeded
 from fin_research.research import graph as outer_graph
-from fin_research.research.multi_tool_adapter import resolve_context, remap_citations
+from fin_research.research.multi_tool_adapter import resolve_context, remap_citations, remap_mentions
 from fin_research.research.nodes import supervisor
 from fin_research.research.nodes.researcher import SearchToolCache, make_loop_researcher
 from fin_research.research.nodes.clarify import ClarifyExtraction, validate_request
@@ -262,6 +262,16 @@ class ResearchMultiToolTests(unittest.TestCase):
                          "S25 매출 [q1.S1, q1.S3]")
         with self.assertRaises(ValueError):
             remap_citations("[S9]", {"S1": "q1.S1"})
+
+    def test_citations_without_brackets_are_remapped_too(self):
+        """괄호·보류 사유에 적은 번호가 남으면 장부의 다른 근거를 가리킨다."""
+        mapping = {"S6": "S100", "S9": "S117", "S13": "S120"}
+        self.assertEqual(remap_citations("검색 근거(S6, S9)에 따르면 [S13]", mapping),
+                         "검색 근거(S100, S117)에 따르면 [S120]")
+        self.assertEqual(remap_citations("갤럭시(S25)와 S6 모델", mapping), "갤럭시(S25)와 S6 모델")
+        self.assertEqual(remap_mentions("S13은 영업활동 항목, S6(청크)·S99 확인", mapping),
+                         "S120은 영업활동 항목, S100(청크)·S99 확인")
+        self.assertEqual(remap_mentions("주석 S6~S9 확인", mapping), "주석 S100, S117 확인")
 
     def test_search_sessions_share_store_but_not_retry_state(self):
         """서로 다른 질문의 첫 검색이 재검색으로 잘못 시작하지 않게 상태를 분리한다."""
