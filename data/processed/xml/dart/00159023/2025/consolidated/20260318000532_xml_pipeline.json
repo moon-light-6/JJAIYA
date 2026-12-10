@@ -11,8 +11,34 @@
   },
   "financial_statement_documents": 5,
   "note_documents": 41,
+  "research_coverage": {
+    "xml_audit_opinion": 3,
+    "xml_management_analysis": 1
+  },
+  "coverage_status": {
+    "xml_financial_statement": {
+      "status": "complete",
+      "count": 5,
+      "detail": ""
+    },
+    "xml_note": {
+      "status": "complete",
+      "count": 41,
+      "detail": ""
+    },
+    "xml_audit_opinion": {
+      "status": "complete",
+      "count": 3,
+      "detail": ""
+    },
+    "xml_management_analysis": {
+      "status": "complete",
+      "count": 1,
+      "detail": ""
+    }
+  },
   "chunk_size": 600,
   "chunk_overlap": 100,
-  "documents": 46,
-  "chunks": 268
+  "documents": 50,
+  "chunks": 343
 }
