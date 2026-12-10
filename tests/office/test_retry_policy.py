@@ -4,7 +4,7 @@ from sai_research_office.models import OfficeRun, Verification, Issue
 from sai_research_office.guard import record
 from sai_research_office.retry_policy import normalize_issue, pending_finding, selected_for_kind
 from sai_research_office.departments import collecting
-from sai_research_office.backends import MockBackend, verdict_topics
+from sai_research_office.backends import MockBackend
 from sai_research_office.models import OfficeRequest
 
 
@@ -56,9 +56,6 @@ def test_real_numeric_mismatch_remains_blocking_and_targets_its_topic_only():
     run.verification=Verification(issues=[issue])
     assert selected_for_kind(run,{key:['profitability']},'numeric')=={key:['profitability']}
     assert record(run,'collection',run.verification,lambda *a,**k:None)
-    detail={'claims':[{'id':'C1','item':'ROE'}]}
-    verdict={'claim_id':'C1'}
-    assert verdict_topics(detail,verdict,run.findings[key])==['profitability']
 
 
 def test_dispatch_skips_numeric_worker_for_explanation_only_repair():

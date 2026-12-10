@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .models import Issue, OfficeRun, Target, Verification
 from . import departments
-from .retry_policy import numeric_recheck, pending_question
+from .retry_policy import CORRECTION_CODES, numeric_recheck, pending_question
 
 
 def clarified(target: Target, request: str, subtopic_ids=None):
@@ -26,32 +26,6 @@ def resolved(target: Target):
     from fin_research.retrieval.search_target import SearchTarget
     return ResolvedRequest(target.company, "", SearchTarget(target.corp_code, target.fiscal_year,
                           target.scope, target.rcept_no), "사용자 지정 사업보고서", "사람이 확인한 조사 범위")
-
-
-def collection_text(run: OfficeRun, target: Target) -> str:
-    """보고서 작성 전에 수집된 설명·숫자를 검증할 자료 묶음으로 만든다."""
-    lines = [f"# {target.company} {target.fiscal_year}년 {'연결' if target.scope == 'consolidated' else '별도'} 조사 자료"]
-    for finding in run.findings.get(target.key, []):
-        lines += [f"## {finding['subtopic_id']}", finding['summary']]
-        for question in finding.get('question_results', []):
-            for number in question.get('numbers', []):
-                lines.append(f"{number['metric']}: {number['value']} {number['unit']}")
-    return "\n\n".join(lines)
-
-
-def verdict_topics(detail, verdict, findings):
-    """주장 항목을 조사 숫자와 매칭해 한 숫자의 오류가 네 주제 전체 재조사를 유발하지 않게 한다."""
-    from fin_research.verify.accounts import find_alias, normalize_name
-    claim = next((c for c in detail.get('claims', []) if c.get('id') == verdict.get('claim_id')), {})
-    from fin_research.tools.financial_expression import resolve_expression
-    base=resolve_expression(claim.get('item',''),claim.get('operation','level'),claim.get('base_item'),claim.get('value_kind','level')).item
-    item = normalize_name(base)
-    alias = find_alias(base)
-    metric = ('operating_profit' if alias.key == 'operating_income' else alias.key) if alias else {
-        'roe':'roe', '자기자본이익률':'roe', '자기자본수익률':'roe', '부채비율':'debt_ratio',
-        '유동비율':'current_ratio', '영업이익률':'operating_margin'}.get(item)
-    return [f['subtopic_id'] for f in findings if (claim.get('text') and claim['text'] in f.get('summary','')) or
-            (metric and any(n.get('metric') == metric for q in f.get('question_results', []) for n in q.get('numbers', [])))]
 
 
 class MockBackend:
@@ -266,7 +240,7 @@ class LiveBackend(MockBackend):
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
                                             'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
-                                                if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
+                                                if actor=='D' and i.code in CORRECTION_CODES and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
                                             'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
@@ -275,98 +249,73 @@ class LiveBackend(MockBackend):
             run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
-        """수집 자료와 작성 후 초안을 기존 주장 추출·DB 비교 그래프로 각각 검사한다."""
-        from fin_research.companies import use_run_companies
-        from fin_research.api.research_service import report_pages, to_plain, unchecked_metrics
-        from fin_research.verify.graph import build_graph, run_config
-        from fin_research.research.state import Finding
+        """수집 자료(Guard ②)와 초안(Guard ③)의 숫자가 인용 근거 원문이나 사실 장부에 있는지 대조한다.
+
+        LLM 주장 추출·항목명 기반 DB 비교(fin_research.verify.graph)는 Office에서 쓰지 않는다.
+        설계: docs/number_provenance_verification.md
+        """
+        from fin_research.tools.financial_expression import requirement_key
+        from fin_research.tools.financial_models import FinancialContext
+        from fin_research.verify.note_facts import extract_note_facts
+        from .fact_ledger import build_fact_ledger
+        from .number_provenance import collection_paragraphs, draft_paragraphs, verify_paragraphs
         result = Verification()
         for target in run.request.targets:
             data = await self.prepare(target)
-            from .fact_ledger import build_fact_ledger
-            from fin_research.verify.note_facts import extract_note_facts
-            from fin_research.tools.financial_models import FinancialContext
             account_store=data.account_store.for_receipt(target.rcept_no) if hasattr(data.account_store,'for_receipt') else data.account_store
             ledger,ledger_issues=await asyncio.to_thread(build_fact_ledger,run,target,account_store)
             run.fact_ledger[target.key]=ledger
             result.issues.extend(ledger_issues)
             context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
                                       scope=target.scope,rcept_no=target.rcept_no)
-            run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(run.evidences.get(target.key,[]),context)]
-            text = run.drafts.get(target.key, '') if final else collection_text(run, target)
-            path = self.root / target.key / ('draft_pages.json' if final else 'finding_pages.json')
-            path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
-            with use_run_companies([resolved(target).company_config]):
-                raw = await build_graph().ainvoke({'pdf_path': str(path), 'company': target.company},
-                      run_config(self.budget, account_store=account_store, claim_model_key='small',
-                                 note_facts=run.note_facts[target.key]))
-            if (raw.get('corp_code'), raw.get('fiscal_year'), raw.get('rcept_no')) != (
-                    target.corp_code, target.fiscal_year, target.rcept_no):
-                raise ValueError('검증 결과의 기업·기간·공시가 승인 범위와 다릅니다.')
-            detail = to_plain(raw)
-            from fin_research.verify.diagnostics import split_diagnostics
-            detail['errors'],detail['warnings']=split_diagnostics(detail.get('errors',[]),detail.get('warnings',[]))
+            evidences = run.evidences.get(target.key, [])
+            run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(evidences,context)]
+            paragraphs = (draft_paragraphs(run.drafts.get(target.key, '')) if final
+                          else collection_paragraphs(run.findings.get(target.key, [])))
+            detail, issues = verify_paragraphs(paragraphs, evidences, ledger, target.key)
             detail['fact_ledger']=ledger
             detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
-            for verdict in detail.get('verdicts') or []:
-                label = verdict['label']
-                if label != 'match':
-                    claim=next((c for c in detail.get('claims',[]) if c['id']==verdict['claim_id']),{})
-                    category=verdict.get('reason_code')
-                    from fin_research.tools.financial_expression import resolve_expression,expression_label
-                    subject=expression_label(resolve_expression(claim.get('item',''),claim.get('operation','level'),claim.get('base_item'),claim.get('value_kind','level')))
-                    category='actual_error' if label=='mismatch' else category if category in ('missing_data','unsupported','unclear_basis') else ('missing_data' if label=='not_found' else 'unsupported')
-                    result.issues.append(Issue(code=f'verdict_{label}', detail=verdict.get('explanation', label),
-                          severity='blocking' if label == 'mismatch' else 'warning', target_key=target.key,
-                          category=category,subject=subject,location=claim.get('text',''),
-                          subtopic_ids=verdict_topics(detail, verdict, run.findings.get(target.key, [])) if label == 'mismatch' else [],
-                          retryable=label == 'mismatch'))
-            from fin_research.tools.financial_expression import requirement_key
-            matched={requirement_key(c['item'],c.get('operation','level'),c.get('base_item'),c.get('value_kind','level')) for c in detail.get('claims',[])
-                     if any(v['claim_id']==c['id'] and v['label']=='match' for v in detail.get('verdicts',[]))}
-            matched.update(requirement_key(f['label']) for f in ledger)
+            result.issues.extend(issues)
+            # 필수 검증 항목은 C가 DB·공통 공식으로 대조한 사실 장부에 있어야 한다.
+            verified={requirement_key(f['label']) for f in ledger}
             for item in run.request.required_verification_items:
-                if requirement_key(item) not in matched:
+                if requirement_key(item) not in verified:
                     result.issues.append(Issue(code='required_verification_missing',detail=f'필수 항목 {item}의 검증을 완료하지 못했습니다.',
                         target_key=target.key,subject=item,category='missing_data',severity='blocking'))
-            if detail.get('errors'):
-                result.issues.append(Issue(code='verification_error', detail='주장 추출·검증 중 오류가 남아 있습니다.',
-                                          severity='blocking', target_key=target.key))
-            if detail.get('warnings'):
-                result.issues.append(Issue(code='verification_scope_partial',detail=' / '.join(detail['warnings']),
-                    category='review_required',target_key=target.key))
-            if not detail.get('verdicts'):
-                result.issues.append(Issue(code='no_numeric_verdict', detail='수치 검증 결과가 없습니다.', target_key=target.key))
-            # 직접 검증한 사실은 LLM의 주장 개수 제한 때문에 미검증으로 되돌리지 않는다.
-            checked=list(detail.get('claims') or [])+[{'item':f['label']} for f in ledger]
-            missing = unchecked_metrics([Finding.model_validate(f) for f in run.findings.get(target.key, [])],text,checked)
-            if missing:
-                result.issues.append(Issue(code='claims_incomplete', detail='검증에서 빠진 지표: ' + ', '.join(missing),
-                                          target_key=target.key))
         result.issues.append(Issue(code='semantic_review_required',
-            detail='수치·근거 연결 검사는 수행했지만, 원인 해석과 문장이 근거에 의해 충분히 뒷받침되는지는 사람의 검토가 필요합니다.'))
+            detail='숫자가 출처에 있는지는 확인했지만, 숫자의 의미와 원인 해석이 근거에 의해 충분히 뒷받침되는지는 사람의 검토가 필요합니다.'))
         return result
 
     async def _write_tools(self, run: OfficeRun) -> dict[str, str]:
-        """검증 결과와 한계를 입력에 포함해 기존 목차·작성 노드를 호출한다."""
+        """조사 결과와 독자용 한계로 기존 목차·작성 노드를 호출한다.
+
+        검증 이슈의 설명 문장은 보고서에 넣지 않는다. 검증 결과는 run.verification에 남아 사람 A가 승인 화면에서 본다.
+        (검증 문장 속 계산 숫자·Guard 오류 문장이 보고서로 들어가 다시 막히던 문제)
+        Guard ③에서 출처에 없다고 막힌 문장은 '고칠 문장'으로 따로 넘기고, 재작성 뒤에도 남으면 코드가 지운다.
+        """
         from fin_research.research.nodes.outline import build_outline
         from fin_research.research.nodes.writer import writer_node
         from fin_research.research.state import Brief, Finding
+        from .number_provenance import drop_flagged_sentences, reader_limitations, report_corrections, report_review_notes
         reports = {}
         for target in run.request.targets:
             findings = [Finding.model_validate(f) for f in run.findings.get(target.key, [])]
-            notes = [i.detail for i in (run.verification.issues if run.verification else [])
-                     if not i.target_key or i.target_key == target.key]
-            if notes:
-                findings = [f.model_copy(update={'limitations': list(dict.fromkeys(f.limitations + notes))}) for f in findings]
-            state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
+            findings = [f.model_copy(update={'limitations': reader_limitations(f.limitations)}) for f in findings]
+            issues = run.verification.issues if run.verification else []
+            corrections = report_corrections(issues, target.key)
+            state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings,
+                     'corrections': corrections, 'review_notes': report_review_notes(issues, target.key)}
             state['fact_ledger']=run.fact_ledger.get(target.key,[])
             state['outline'] = build_outline(state)
             from fin_research.companies import use_run_companies
             with use_run_companies([resolved(target).company_config]):
                 result = await writer_node(state, self.config(run, target))
-            reports[target.key] = result.update['report']
+            report, removed = drop_flagged_sentences(result.update['report'], corrections)
+            if removed:
+                self.emit('tool_progress', target_key=target.key,
+                          message=f'출처에 없는 숫자가 든 문장 {len(removed)}개를 보고서에서 지웠습니다.')
+            reports[target.key] = report
         return reports
 
 

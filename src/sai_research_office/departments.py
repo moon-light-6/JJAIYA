@@ -49,6 +49,9 @@ def brief_verification(verification: Verification | None) -> dict | None:
                                  'reason_code': v.get('reason_code'), 'explanation': v.get('explanation')}
                                 for v in verdicts if v['label'] != 'match'],
                 'matched_count': sum(v['label'] == 'match' for v in verdicts)}
+        elif isinstance(value, dict) and value.get('method') == 'provenance':
+            # 출처 대조 결과는 이미 요약 형태다. 큰 사실 장부·주석 사실만 뺀다(별도 입력으로 들어간다).
+            details[key] = {k: v for k, v in value.items() if k not in ('fact_ledger', 'note_facts')}
         elif not isinstance(value, (dict, list)):
             details[key] = value  # 모의 실행 표시 같은 짧은 값
     return {'issues': [i.model_dump(mode='json') for i in verification.issues], 'details': details}

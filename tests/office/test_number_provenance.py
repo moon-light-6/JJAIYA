@@ -127,3 +127,51 @@ def test_wrong_citation_falls_back_to_other_source():
 def test_check_keeps_paragraph_boundaries():
     results = checker().check(["사업부문 표입니다.[S38]", "| 기타 | 3,556억 원 |"])
     assert [r.status for r in results] == ["other_source"]
+
+
+# ---------- 보고서 작성 입력 정리 ----------
+
+from sai_research_office.number_provenance import drop_flagged_sentences, reader_limitations
+
+
+def test_reader_limitations_drop_internal_stop_reason_and_feedback_suffix():
+    notes = ['조사 종료 이유: max_rounds', '미해결 질문: 소송 건수는? 추가 검토: 계획 승인, 진행',
+             '미해결 질문: 소송 건수는?', '감사의견 근거를 찾지 못했습니다.']
+    assert reader_limitations(notes) == ['공시에서 확인하지 못함: 소송 건수는?', '감사의견 근거를 찾지 못했습니다.']
+
+
+def test_reader_limitations_strip_citations_and_question_endings():
+    """83dc8310: 한계 문장의 엉뚱한 [S2]는 F가 고칠 수 없어 Guard ③이 두 번 막았다."""
+    notes = ['공시에는 재무제표가 주주총회 승인 전이라고 기재되어 있습니다[S2]. 검증은 완료되지 않았습니다.',
+             '차입금 만기는 일부만 확인했습니다 [S1, S3].',
+             '미해결 질문: 당기순이익 변동의 주요 요인은 무엇인가? 추가 검토: 계획 승인, 진행',
+             '미해결 질문: 소송사건의 건수와 소송가액은 얼마인가?',
+             '미해결 질문: 투자활동 변동 배경은 공시에서 어떻게 설명되어 있는가?']
+    assert reader_limitations(notes) == [
+        '공시에는 재무제표가 주주총회 승인 전이라고 기재되어 있습니다. 검증은 완료되지 않았습니다.',
+        '차입금 만기는 일부만 확인했습니다.',
+        '공시에서 확인하지 못함: 당기순이익 변동의 주요 요인',
+        '공시에서 확인하지 못함: 소송사건의 건수와 소송가액',
+        '공시에서 확인하지 못함: 투자활동 변동 배경']
+
+
+def test_report_review_notes_keep_blocking_non_number_issues_for_target():
+    from sai_research_office.models import Issue
+    from sai_research_office.number_provenance import report_review_notes
+    issues = [Issue(code='citation_mismatch', severity='blocking', target_key='t', subtopic_ids=['profitability'],
+                    subject='인용', location='수익성 / 확인하지 못한 내용', detail='S2가 아니라 S48'),
+              Issue(code='number_not_in_source', severity='blocking', target_key='t', subject='178백만원', location='문장', detail='x'),
+              Issue(code='ratio_basis_omitted', severity='warning', target_key='t', detail='경고'),
+              Issue(code='citation_mismatch', severity='blocking', target_key='other', detail='다른 대상')]
+    assert report_review_notes(issues, 't') == [{'subtopic_ids': ['profitability'], 'subject': '인용',
+                                                'location': '수익성 / 확인하지 못한 내용', 'detail': 'S2가 아니라 S48'}]
+
+
+def test_drop_flagged_sentences_matches_value_not_text():
+    text = "차이는 1억 7,800만원입니다. 매출은 17조 992억원입니다.\n178백만원 차이가 납니다."
+    cleaned, removed = drop_flagged_sentences(text, [{'number': '178백만원', 'sentence': '…'}])
+    assert cleaned == "매출은 17조 992억원입니다." and len(removed) == 2
+
+
+def test_drop_flagged_sentences_keeps_text_without_corrections():
+    assert drop_flagged_sentences("매출은 1조원입니다.", []) == ("매출은 1조원입니다.", [])

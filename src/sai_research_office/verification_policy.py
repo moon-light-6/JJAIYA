@@ -2,7 +2,7 @@
 from fin_research.tools.financial_expression import requirement_key
 
 LIMIT_CATEGORIES={'missing_data','unsupported','unclear_basis','review_required'}
-ACTUAL_CODES={'verdict_mismatch','fact_mismatch','fact_context_mismatch','fact_source_missing','fact_source_mismatch','fact_invalid_value',
+ACTUAL_CODES={'verdict_mismatch','number_not_in_source','fact_mismatch','fact_context_mismatch','fact_source_missing','fact_source_mismatch','fact_invalid_value',
               'unknown_evidence','context_mismatch','invalid_plan','invalid_permission',
               'invalid_evidence_reference','invalid_stage_output','plan_targets','missing_draft'}
 CODE_CATEGORIES={'verdict_not_found':'missing_data','verdict_unverifiable':'unsupported',
@@ -11,7 +11,7 @@ CODE_CATEGORIES={'verdict_not_found':'missing_data','verdict_unverifiable':'unsu
                  'semantic_review_required':'review_required','source_review_partial':'missing_data',
                  'claims_incomplete':'missing_data','no_numeric_verdict':'missing_data',
                  'fact_missing_data':'missing_data','fact_unclear_basis':'unclear_basis',
-                 'note_unverified':'unclear_basis'}
+                 'note_unverified':'unclear_basis','number_citation_missing':'review_required'}
 
 
 def classify_issue(run, issue, stage='collection'):

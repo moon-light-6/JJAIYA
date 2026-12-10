@@ -25,7 +25,8 @@ PYTHON_OWNED_CODES = frozenset({
     'no_usable_result', 'missing_result', 'missing_draft', 'unplanned_result', 'plan_targets', 'invalid_plan',
     'invalid_stage_output', 'invalid_evidence_reference', 'unknown_evidence', 'context_mismatch',
     'fact_mismatch', 'fact_context_mismatch', 'fact_invalid_value', 'fact_missing_data',
-    'fact_source_missing', 'fact_source_mismatch'})
+    'fact_source_missing', 'fact_source_mismatch',
+    'number_not_in_source', 'number_citation_missing'})
 
 
 def python_owned(code: str) -> bool:

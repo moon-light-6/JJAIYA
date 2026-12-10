@@ -203,6 +203,8 @@ class ResearchInput(TypedDict):
 
 class ResearchState(TypedDict, total=False):
     fact_ledger: list[dict]  # Office가 독립 검증한 숫자·출처. 외부 보고서에서 추출한 주장과 구분한다.
+    review_notes: list[dict]  # Office Guard ③에서 막은 내용·인용 지적 ({'subtopic_ids','subject','location','detail'}). 작성 입력에만 쓴다
+    corrections: list[dict]  # Office Guard ③에서 출처에 없다고 막힌 숫자·문장 ({'number','sentence'}). 재작성 때 고칠 대상
     """전체 그래프 state. total=False: 노드들이 순서대로 채워 간다."""
 
     # 입력

@@ -32,7 +32,8 @@ _CITATION = re.compile(r'\[([^\]]*)\]')
 _EVIDENCE_ID = re.compile(r'(?:\d{8}_\d{4}_(?:consolidated|separate)_\d{14}\.)?(S\d+)')
 # 연도·날짜: 2025년, 2025.11.28, 2027. 9.13, 2025년 3월 31일
 _DATE = re.compile(r'(?<![\d,.])(?:19|20)\d{2}\s*(?:년|\.)(?:\s*\d{1,2}\s*(?:월|\.))?(?:\s*\d{1,2}\s*일?)?')
-_SENTENCE_END = re.compile(r'(?<=[.!?])\s+|\n+')
+# 문장 끝(. ! ?) 뒤에 붙은 근거 표시 '[S1] [S2]'까지 그 문장에 포함한다.
+_SENTENCE = re.compile(r'\S[^\n]*?(?:[.!?](?:\s*\[[^\]\n]*\])*(?=\s|$)|$)', re.M)
 
 
 @dataclass(frozen=True)
@@ -157,7 +158,7 @@ def cited_ids(text: str) -> tuple[str, ...]:
 
 
 def split_sentences(paragraph: str) -> list[str]:
-    return [s.strip() for s in _SENTENCE_END.split(paragraph) if s and s.strip()]
+    return [m.group(0).strip() for m in _SENTENCE.finditer(paragraph) if m.group(0).strip()]
 
 
 @dataclass
@@ -196,3 +197,135 @@ class ProvenanceChecker:
 
     def check(self, paragraphs: Iterable[str]) -> list[Provenance]:
         return [result for paragraph in paragraphs for result in self.check_paragraph(paragraph)]
+
+
+# ---------- Office Guard 연결 ----------
+
+def collection_paragraphs(findings: list[dict]) -> list[tuple[str | None, str]]:
+    """Guard ②: 조사 주제 요약과 질문별 요약을 (주제 ID, 문단)으로 꺼낸다. 같은 문단은 한 번만 검사한다.
+
+    C의 숫자 목록(question.numbers)은 사실 장부에서 DB·공통 공식으로 따로 대조하므로 넣지 않는다.
+    """
+    seen, out = set(), []
+    for finding in findings:
+        topic = finding.get('subtopic_id')
+        for text in [finding.get('summary', '')] + [q.get('summary', '') for q in finding.get('question_results') or []]:
+            if text and text.strip() and text not in seen:
+                seen.add(text)
+                out.append((topic, text))
+    return out
+
+
+def draft_paragraphs(draft: str) -> list[tuple[str | None, str]]:
+    """Guard ③: 보고서 초안을 빈 줄 기준 문단으로 나눈다. 주제는 알 수 없다."""
+    return [(None, p) for p in re.split(r'\n\s*\n', draft or '') if p.strip()]
+
+
+def verify_paragraphs(paragraphs: list[tuple[str | None, str]], evidences: list[dict], ledger: list[dict],
+                      target_key: str, *, citation_examples: int = 10):
+    """문단 숫자를 대조해 (세부 결과, Guard 이슈 목록)을 돌려준다.
+
+    - 출처에 없는 숫자: number_not_in_source, 막음·재시도 (같은 숫자·문장은 한 번만)
+    - 인용 없이 다른 근거에서 찾은 숫자: number_citation_missing 경고 하나로 묶음
+    """
+    from collections import Counter
+    from .models import Issue
+    checker = ProvenanceChecker({e['evidence_id']: e.get('text', '') for e in evidences}, ledger)
+    rows = [(topic, result) for topic, paragraph in paragraphs for result in checker.check_paragraph(paragraph)]
+    counts = Counter(result.status for _, result in rows)
+    missing, uncited, seen = [], [], set()
+    for topic, result in rows:
+        key = (result.mention.raw, result.sentence)
+        if result.status == 'missing' and key not in seen:
+            seen.add(key)
+            missing.append({'raw': result.mention.raw, 'sentence': result.sentence,
+                            'cited_ids': list(result.cited_ids), 'subtopic_id': topic})
+        elif result.status == 'other_source' and key not in seen:
+            seen.add(key)
+            uncited.append({'raw': result.mention.raw, 'sentence': result.sentence,
+                            'cited_ids': list(result.cited_ids), 'source_ids': list(result.source_ids)})
+    detail = {'method': 'provenance', 'checked': len(rows), 'counts': dict(counts),
+              'missing': missing, 'citation_missing': uncited}
+    issues = [Issue(code='number_not_in_source', severity='blocking', retryable=True, category='actual_error',
+                    target_key=target_key, subject=m['raw'], location=m['sentence'],
+                    subtopic_ids=[m['subtopic_id']] if m['subtopic_id'] else [],
+                    detail=f"'{m['raw']}'이(가) 인용 근거({', '.join(m['cited_ids']) or '인용 없음'})와 "
+                           f"사실 장부에 없습니다. 근거 원문의 숫자로 고치거나 해당 근거를 인용해야 합니다.")
+              for m in missing]
+    if uncited:
+        shown = ', '.join(f"{u['raw']}({'/'.join(u['source_ids'][:2])})" for u in uncited[:citation_examples])
+        more = f" 외 {len(uncited) - citation_examples}개" if len(uncited) > citation_examples else ''
+        issues.append(Issue(code='number_citation_missing', severity='warning', retryable=False,
+                            category='review_required', target_key=target_key,
+                            detail=f"인용 근거 없이 다른 근거에서 찾은 숫자 {len(uncited)}개: {shown}{more}"))
+    if not rows:
+        issues.append(Issue(code='no_numeric_verdict', severity='warning', retryable=False,
+                            target_key=target_key, detail='대조할 금액·비율 숫자가 없습니다.'))
+    return detail, issues
+
+
+# ---------- 보고서 작성 입력 정리 (Guard ③) ----------
+
+_INTERNAL_LIMITATION = re.compile(r'^\s*조사 종료 이유\s*:')
+_FEEDBACK_SUFFIX = re.compile(r'\s*추가 검토\s*:.*$')
+# 한계 목록은 F를 거치지 않고 코드가 붙이므로 그 안의 근거 표시는 아무도 고칠 수 없다. (83dc8310: 엉뚱한 [S2])
+_CITATION_TAG = re.compile(r'\s*\[\s*S\d+(?:\s*,\s*S\d+)*\s*\]')
+_QUESTION_PREFIX = re.compile(r'^\s*미해결 질문\s*:\s*')
+# '…요인은 무엇인가?', '…소송가액은 얼마인가?', '…어떻게 설명되어 있는가?' 같은 질문 어미
+_QUESTION_ENDING = re.compile(r'\s*(?:(?:은|는|이|가)\s+)?(?:무엇|얼마|어떠한가)(?:인가|인지)?\s*\?\s*$')
+# '…배경은 공시에서 어떻게 설명되어 있는가?' → '…배경' (가장 뒤의 은/는 앞까지)
+_HOW_ENDING = re.compile(r'^(.*\S)(?:은|는)\s+[^?]*어떻게[^?]*\?\s*$')
+
+
+def reader_limitations(limitations: list[str]) -> list[str]:
+    """조사 도구의 내부 기록을 독자용 한계로 바꾼다.
+
+    - '조사 종료 이유: max_rounds'는 뺀다.
+    - '미해결 질문: …요인은 무엇인가? 추가 검토: 계획 승인, 진행'은 '공시에서 확인하지 못함: …요인'으로 바꾼다.
+    - 근거 표시 [S2]·[S1, S3]는 뗀다. 근거가 필요한 사실은 F가 본문에서 인용한다.
+    """
+    out = []
+    for note in limitations:
+        if _INTERNAL_LIMITATION.match(note):
+            continue
+        note = _CITATION_TAG.sub('', _FEEDBACK_SUFFIX.sub('', note)).strip()
+        if _QUESTION_PREFIX.match(note):
+            question = _QUESTION_PREFIX.sub('', note)
+            how = _HOW_ENDING.match(question)
+            body = how.group(1) if how else _QUESTION_ENDING.sub('', question)
+            note = '공시에서 확인하지 못함: ' + (body if body and body != question else question)
+        out.append(note)
+    return list(dict.fromkeys(n for n in out if n))
+
+
+def report_corrections(issues, target_key: str) -> list[dict]:
+    """Guard ③에서 출처에 없다고 막힌 숫자와 문장. F가 재작성할 때 고칠 대상이다."""
+    return [{'number': i.subject, 'sentence': i.location} for i in issues
+            if i.code == 'number_not_in_source' and i.target_key == target_key and i.subject and i.location]
+
+
+def report_review_notes(issues, target_key: str) -> list[dict]:
+    """Guard ③에서 막은 그 밖의 지적(E의 내용·인용 오류 등). F의 재작성 입력에만 넣고 보고서에는 넣지 않는다."""
+    return [{'subtopic_ids': list(i.subtopic_ids), 'subject': i.subject or '', 'location': i.location or '', 'detail': i.detail}
+            for i in issues if i.severity == 'blocking' and i.code != 'number_not_in_source'
+            and (not i.target_key or i.target_key == target_key)]
+
+
+def drop_flagged_sentences(text: str, corrections: list[dict]) -> tuple[str, list[str]]:
+    """재작성한 글에 막힌 숫자가 든 문장이 그대로 남아 있으면 그 문장을 지운다. (지운 문장 목록도 돌려준다)
+
+    막힌 숫자 값과 같은 금액·비율을 담은 문장만 지운다. 다른 숫자의 문장은 건드리지 않는다.
+    """
+    flagged = [m for c in corrections for m in read_numbers(c['number'])]
+    if not flagged:
+        return text, []
+    removed, lines = [], []
+    for line in text.split('\n'):
+        kept = []
+        for sentence in split_sentences(line):
+            hit = any(m.kind == f.kind and abs(m.value - f.value) <= max(m.tolerance, f.tolerance)
+                      for m in read_numbers(sentence) for f in flagged)
+            (removed if hit else kept).append(sentence)
+        if kept or not line.strip():
+            lines.append(' '.join(kept))
+    return '\n'.join(lines), removed

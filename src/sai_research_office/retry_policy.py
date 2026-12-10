@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 NON_SEARCH_CODES = {'verdict_unverifiable', 'verdict_not_found', 'semantic_review_required',
-                    'claims_incomplete', 'no_numeric_verdict', 'source_review_partial', 'verification_error'}
+                    'claims_incomplete', 'no_numeric_verdict', 'source_review_partial', 'verification_error',
+                    'number_citation_missing'}
+# 문장 단위로 고칠 숫자 오류. D에게 해당 문장(location)을 고치도록 전달한다.
+CORRECTION_CODES = {'verdict_mismatch', 'number_not_in_source'}
 TERMINAL_REASONS = {'repeated_query', 'no_new_evidence', 'no_next_query', 'budget_exceeded',
                     'max_rounds',
                     'invalid_denominator', 'context_mismatch', 'needs_clarification'}
@@ -56,7 +59,7 @@ def selected_for_kind(run, selected, kind):
                 wanted = numeric_recheck(run, key, topic) or any(pending_question(q, 'numeric') for q in previous.get('question_results', []))
             elif previous.get('question_results'):
                 wanted = any(pending_question(q) for q in previous['question_results']) or any(
-                    i.code=='verdict_mismatch' and i.location and i.target_key==key and topic in i.subtopic_ids
+                    i.code in CORRECTION_CODES and i.location and i.target_key==key and topic in i.subtopic_ids
                     for i in (run.verification.issues if run.verification else []))
             else:
                 wanted = pending_finding(previous)

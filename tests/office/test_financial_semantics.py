@@ -199,6 +199,23 @@ def test_completed_document_with_real_mismatch_is_selected_for_repair():
     assert selected_for_kind(run,{target.key:['stability']},'document')=={}
 
 
+def test_number_missing_from_source_sends_sentence_back_to_document_researcher_only():
+    """출처 대조에서 막힌 숫자는 D가 그 문장을 고친다. C의 숫자 조회는 다시 하지 않는다."""
+    from sai_research_office.models import Verification
+    from sai_research_office.retry_policy import normalize_issue
+    run=make_run();target=run.request.targets[0]
+    run.findings[target.key]=[dict(subtopic_id='stability',question_results=[dict(task_kind='question',status='draft',retryable=False)])]
+    issue=Issue(code='number_not_in_source',detail='출처에 없음',location='차입금은 9,999억원입니다.[S64]',
+        target_key=target.key,subtopic_ids=['stability'],severity='blocking',retryable=True)
+    run.verification=Verification(issues=[issue])
+    assert selected_for_kind(run,{target.key:['stability']},'document')=={target.key:['stability']}
+    assert selected_for_kind(run,{target.key:['stability']},'numeric')=={}
+    kept=normalize_issue(run,issue.model_copy(update={'category':'unclear_basis','severity':'warning'}))
+    assert (kept.severity,kept.category)==('blocking','actual_error')
+    citation=normalize_issue(run,Issue(code='number_citation_missing',detail='인용 없음',target_key=target.key,retryable=True))
+    assert (citation.severity,citation.retryable)==('warning',False)
+
+
 def test_brief_keeps_template_and_adds_dynamic_account_and_change():
     from fin_research.research.nodes.brief import BriefDraft,build_brief,load_template
     from fin_research.research.state import ClarifyResult

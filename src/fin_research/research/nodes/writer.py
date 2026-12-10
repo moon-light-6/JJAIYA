@@ -262,6 +262,16 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         if not section.evidence_ids:
             return section.title, insufficient_text(findings), None
         source = section_source(findings)
+        if state.get('corrections'):
+            # Office Guard ③에서 출처에 없다고 막힌 숫자. 다시 쓰지 않도록 알려 준다.
+            source += '\n\n[고칠 문장: 아래 숫자는 근거 원문과 검증된 사실에 없습니다. 근거의 숫자로 고치거나 쓰지 마세요]\n' + '\n'.join(
+                f"- {c['number']}: {c['sentence']}" for c in state['corrections'])
+        notes_for_section = [n for n in state.get('review_notes') or []
+                             if not n['subtopic_ids'] or set(n['subtopic_ids']) & set(section.subtopic_ids)]
+        if notes_for_section:
+            # Office Guard ③에서 막힌 내용·인용 오류. 입력에만 넣고 보고서에 옮겨 쓰지 않는다.
+            source += '\n\n[검증 지적: 이전 초안에서 막힌 내용입니다. 근거에 맞게 고치고, 이 지적 문장을 보고서에 옮기지 마세요]\n' + '\n'.join(
+                f"- {n['subject']} ({n['location']}): {n['detail']}" for n in notes_for_section)
         section_facts=[f for f in facts if set(f['source_ids'])<=set(section.evidence_ids)]
         if section_facts:source+='\n\n[검증된 사실]\n'+fact_source(section_facts)
         fallback = "\n".join(f.summary for f in findings)
