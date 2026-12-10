@@ -22,12 +22,14 @@ from evaluation.retrieval_metrics import contains_expected_value
 from evaluation.xml_draft_dataset import build_xml_draft_dataset, detect_statement_unit, save_xml_draft_dataset
 from fin_research.ingestion.auto_resolve import fetch_financial_accounts
 from fin_research.ingestion.dart_client import DartClient
-from fin_research.ingestion.xml_documents import build_xml_documents
+from fin_research.ingestion.xml_documents import COVERAGE_KINDS, COVERAGE_STATUS_LABELS, build_xml_documents
 from fin_research.retrieval.bm25_retriever import build_bm25_retriever
 from fin_research.retrieval.chroma_retriever import create_chroma
 from fin_research.retrieval.search_target import SearchTarget
 from fin_research.retrieval.xml_retrieval import (
+    CHROMA_STATUS_LABELS,
     build_xml_chroma,
+    check_chroma_coverage,
     is_xml_hit,
     is_xml_source_value_hit,
     load_xml_chunk_documents,
@@ -164,6 +166,13 @@ def make_draft_dataset_v2(args: argparse.Namespace, target: SearchTarget, docume
     return 0
 
 
+def print_chroma_coverage(chunks: list[dict[str, Any]], chroma_dir: Path, target: SearchTarget) -> None:
+    coverage = check_chroma_coverage(chunks, chroma_dir, target.xml_collection_name, COVERAGE_KINDS)
+    print("Chroma 반영 상태:")
+    for kind, item in coverage.items():
+        print(f"  {COVERAGE_KINDS[kind]}: {CHROMA_STATUS_LABELS[item['status']]} ({item['indexed']}/{item['expected']})")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="DART XML 청킹·검색 평가 파이프라인")
     parser.add_argument("--company", required=True)
@@ -198,7 +207,11 @@ def main() -> int:
     print(f"XML 문서 / 청크: {len(documents)}개 / {len(chunks)}개")
     print(f"XML 문서: {target.xml_documents_path(PROJECT_ROOT)}")
     print(f"XML 청크: {target.xml_chunks_path(PROJECT_ROOT)}")
-    print(f"추가 원문 범위: {metadata.get('research_coverage', {})}")
+    print("범위별 추출 상태:")
+    for kind, item in metadata["coverage_status"].items():
+        detail = f" - {item['detail']}" if item["detail"] else ""
+        print(f"  {COVERAGE_KINDS[kind]}: {COVERAGE_STATUS_LABELS[item['status']]} ({item['count']}개){detail}")
+    print_chroma_coverage(chunks, args.chroma_dir, target)
     if args.prepare_only:
         return 0
 
@@ -231,6 +244,7 @@ def main() -> int:
         except Exception:
             pass
     build_xml_chroma(target.xml_chunks_path(PROJECT_ROOT), args.chroma_dir, target.xml_collection_name)
+    print_chroma_coverage(chunks, args.chroma_dir, target)
     report = evaluate_xml(questions, target.xml_chunks_path(PROJECT_ROOT), args.chroma_dir, target)
     write_json(target.xml_result_path(PROJECT_ROOT), report)
     print(f"평가 결과 저장: {target.xml_result_path(PROJECT_ROOT)}")

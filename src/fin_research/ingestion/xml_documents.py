@@ -49,6 +49,21 @@ BUSINESS_REPORT_SECTIONS = {
 BUSINESS_REPORT_NAME = "사업보고서"
 _LEADING_NUMBER = re.compile(r"^[\dIVX]+[.\-]?\s*")
 
+# 추출 범위(document_type)와 화면에 보여줄 이름
+COVERAGE_KINDS = {
+    "xml_financial_statement": "재무제표",
+    "xml_note": "주석",
+    "xml_audit_opinion": "감사의견 및 내부통제",
+    "xml_management_analysis": "경영진 분석",
+}
+# 범위별 추출 상태. 'not_checked'는 확인할 원문이 없었거나 아직 추출을 돌리지 않은 경우다.
+COVERAGE_STATUS_LABELS = {
+    "not_checked": "확인 전",
+    "not_found": "미발견",
+    "failed": "추출 실패",
+    "complete": "완료",
+}
+
 
 class XmlDocumentError(Exception):
     """검색용 XML 문서를 만들 수 없을 때 발생한다."""
@@ -255,8 +270,11 @@ def _record(
     }
 
 
-def _research_context(zip_path, scope, selected_filename, selected_root):
-    """동일 접수 ZIP의 감사의견·내부통제·경영진 분석 절과 실제 XPath를 추가 확보한다."""
+def _research_context(zip_path, scope, selected_filename, selected_root, scan):
+    """동일 접수 ZIP의 감사의견·내부통제·경영진 분석 절과 실제 XPath를 추가 확보한다.
+
+    scan에는 상태 판정에 필요한 확인 결과(읽지 못한 XML, 본문이 빈 절, 사업보고서 유무)를 남긴다.
+    """
     roots = [(selected_filename, selected_root)]
     with zipfile.ZipFile(zip_path) as archive:
         for filename in archive.namelist():
@@ -270,7 +288,13 @@ def _research_context(zip_path, scope, selected_filename, selected_root):
                 if name is not None and normalized_label(compact_text(name)) == BUSINESS_REPORT_NAME:
                     roots.append((filename, root))
             except (UnicodeDecodeError, ElementTree.ParseError):
+                scan["unreadable"].append(filename)
                 continue
+    scan["has_business_report"] = any(
+        (name := root.find("DOCUMENT-NAME")) is not None
+        and normalized_label(compact_text(name)) == BUSINESS_REPORT_NAME
+        for _, root in roots
+    )
     for filename, root in roots:
         _, locations = build_locations(root)
         for element in root.iter("SECTION-1"):
@@ -287,6 +311,31 @@ def _research_context(zip_path, scope, selected_filename, selected_root):
             text = "\n".join(element_text(child) for child in element if child.tag != "TITLE")
             if text.strip():
                 yield filename, element, locations, section, kind, title, text
+            else:
+                scan["empty"].add(kind)
+
+
+def _coverage_status(records: list[dict[str, Any]], scan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """범위별로 완료·추출 실패·미발견·확인 전을 판정한다."""
+
+    result: dict[str, dict[str, Any]] = {}
+    for kind in COVERAGE_KINDS:
+        count = sum(item["document_type"] == kind for item in records)
+        if count:
+            status, detail = "complete", ""
+        elif kind in ("xml_financial_statement", "xml_note"):
+            # 해당 절이 없으면 앞에서 예외가 나므로, 여기까지 왔으면 절은 있는데 못 뽑은 것이다.
+            status, detail = "failed", "절은 찾았으나 추출된 문서가 없음"
+        elif kind in scan["empty"]:
+            status, detail = "failed", "절 제목은 찾았으나 본문이 비어 있음"
+        elif scan["unreadable"]:
+            status, detail = "failed", f"읽지 못한 XML: {', '.join(scan['unreadable'])}"
+        elif kind == "xml_management_analysis" and not scan["has_business_report"]:
+            status, detail = "not_checked", "접수 ZIP에 사업보고서 본문이 없음"
+        else:
+            status, detail = "not_found", "해당 제목의 절이 없음"
+        result[kind] = {"status": status, "count": count, "detail": detail}
+    return result
 
 
 def build_xml_documents(
@@ -403,7 +452,8 @@ def build_xml_documents(
         raise XmlDocumentError("검색용으로 추출된 재무제표 표·주석이 없습니다.")
 
     # 기존 재무제표·주석의 문서 번호는 유지하고 추가 절은 맨 뒤에 붙인다.
-    for source, element, positions, section, kind, title, text in _research_context(zip_path, scope, filename, root):
+    scan: dict[str, Any] = {"unreadable": [], "empty": set(), "has_business_report": False}
+    for source, element, positions, section, kind, title, text in _research_context(zip_path, scope, filename, root, scan):
         sequence += 1
         record = _record(sequence=sequence, corp_code=corp_code, fiscal_year=fiscal_year,
             scope=scope, company=company, filename=source, element=element, locations=positions,
@@ -424,5 +474,6 @@ def build_xml_documents(
         "note_documents": sum(item["document_type"] == "xml_note" for item in records),
         "research_coverage": {kind: sum(item["document_type"] == kind for item in records)
                               for kind in ("xml_audit_opinion", "xml_management_analysis")},
+        "coverage_status": _coverage_status(records, scan),
     }
     return records, metadata

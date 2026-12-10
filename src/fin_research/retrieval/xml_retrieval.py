@@ -104,6 +104,59 @@ def build_xml_chroma(
     return vectorstore._collection.count()
 
 
+# Chroma 반영 상태
+CHROMA_STATUS_LABELS = {
+    "indexed": "반영됨",
+    "partial": "일부만 반영",
+    "outdated": "이전 내용이 남아 있음",
+    "missing": "미반영",
+    "no_chunks": "대상 청크 없음",
+}
+
+
+def check_chroma_coverage(
+    chunks: list[dict[str, Any]],
+    persist_directory: str | Path,
+    collection_name: str,
+    kinds: Any,
+) -> dict[str, dict[str, Any]]:
+    """범위(document_type)별로 현재 청크가 Chroma에 그대로 들어 있는지 확인한다 (읽기 전용).
+
+    ID와 본문이 모두 같아야 반영된 것으로 본다. 저장소나 컬렉션이 없으면 새로 만들지 않는다.
+    """
+
+    stored: dict[str, tuple[str, str]] = {}  # chunk_id -> (document_type, 본문)
+    if (Path(persist_directory) / "chroma.sqlite3").is_file():
+        import chromadb
+
+        client = chromadb.PersistentClient(path=str(persist_directory))
+        names = {c if isinstance(c, str) else c.name for c in client.list_collections()}
+        if collection_name in names:
+            data = client.get_collection(collection_name, embedding_function=None).get(
+                include=["documents", "metadatas"]
+            )
+            for chunk_id, text, meta in zip(data["ids"], data["documents"], data["metadatas"]):
+                stored[chunk_id] = ((meta or {}).get("document_type", ""), text)
+
+    result: dict[str, dict[str, Any]] = {}
+    for kind in kinds:
+        expected = {str(c["chunk_id"]): c["text"] for c in chunks if c["document_type"] == kind}
+        saved = {chunk_id: text for chunk_id, (saved_kind, text) in stored.items() if saved_kind == kind}
+        matched = sum(saved.get(chunk_id) == text for chunk_id, text in expected.items())
+        # 지금 청크에 없거나 본문이 달라진 저장분
+        outdated = sum(expected.get(chunk_id) != text for chunk_id, text in saved.items())
+        if outdated:
+            status = "outdated"
+        elif not expected:
+            status = "no_chunks"
+        elif matched == len(expected):
+            status = "indexed"
+        else:
+            status = "partial" if matched else "missing"
+        result[kind] = {"status": status, "expected": len(expected), "indexed": matched, "outdated": outdated}
+    return result
+
+
 def load_xml_eval_dataset(dataset_path: str | Path) -> list[dict[str, Any]]:
     """검증 완료된 XML 평가셋을 읽고 source_xpath 근거 형식을 검사한다."""
 
