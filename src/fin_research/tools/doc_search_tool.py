@@ -185,7 +185,7 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         section = self.section
         if retry and not section and not any(word in question for word in ("감사", "내부통제", "내부회계", "경영진", "원인", "분석")):
             section = "연결재무제표 주석" if self.target.statement_scope == "consolidated" else "재무제표 주석"
-        # 섹션이 정해지지 않은 금액 질문은 재무제표·주석으로 좁힌다
+        # 섹션이 정해지지 않은 질문은 금액이면 재무제표·주석, 서술형이면 경영진 분석·감사의견·주석으로 좁힌다
         document_types = None if section else route_document_types(question)
         where = self._filter(section, document_types)
         count = min(top_k * 2, 20)
