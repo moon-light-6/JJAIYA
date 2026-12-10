@@ -43,13 +43,15 @@ def verdict_topics(detail, verdict, findings):
     """주장 항목을 조사 숫자와 매칭해 한 숫자의 오류가 네 주제 전체 재조사를 유발하지 않게 한다."""
     from fin_research.verify.accounts import find_alias, normalize_name
     claim = next((c for c in detail.get('claims', []) if c.get('id') == verdict.get('claim_id')), {})
-    item = normalize_name(claim.get('item'))
-    alias = find_alias(claim.get('item', ''))
+    from fin_research.tools.financial_expression import resolve_expression
+    base=resolve_expression(claim.get('item',''),claim.get('operation','level'),claim.get('base_item'),claim.get('value_kind','level')).item
+    item = normalize_name(base)
+    alias = find_alias(base)
     metric = ('operating_profit' if alias.key == 'operating_income' else alias.key) if alias else {
         'roe':'roe', '자기자본이익률':'roe', '자기자본수익률':'roe', '부채비율':'debt_ratio',
         '유동비율':'current_ratio', '영업이익률':'operating_margin'}.get(item)
-    return [f['subtopic_id'] for f in findings if metric and any(n.get('metric') == metric
-            for q in f.get('question_results', []) for n in q.get('numbers', []))]
+    return [f['subtopic_id'] for f in findings if (claim.get('text') and claim['text'] in f.get('summary','')) or
+            (metric and any(n.get('metric') == metric for q in f.get('question_results', []) for n in q.get('numbers', [])))]
 
 
 class MockBackend:
@@ -263,6 +265,8 @@ class LiveBackend(MockBackend):
                               target_key=target.key, subtopic_id=topic.id)
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
+                                            'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
+                                                if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
                                             'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
@@ -282,7 +286,8 @@ class LiveBackend(MockBackend):
             from .fact_ledger import build_fact_ledger
             from fin_research.verify.note_facts import extract_note_facts
             from fin_research.tools.financial_models import FinancialContext
-            ledger,ledger_issues=await asyncio.to_thread(build_fact_ledger,run,target,data.account_store)
+            account_store=data.account_store.for_receipt(target.rcept_no) if hasattr(data.account_store,'for_receipt') else data.account_store
+            ledger,ledger_issues=await asyncio.to_thread(build_fact_ledger,run,target,account_store)
             run.fact_ledger[target.key]=ledger
             result.issues.extend(ledger_issues)
             context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
@@ -293,12 +298,14 @@ class LiveBackend(MockBackend):
             path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
             with use_run_companies([resolved(target).company_config]):
                 raw = await build_graph().ainvoke({'pdf_path': str(path), 'company': target.company},
-                      run_config(self.budget, account_store=data.account_store, claim_model_key='small',
+                      run_config(self.budget, account_store=account_store, claim_model_key='small',
                                  note_facts=run.note_facts[target.key]))
             if (raw.get('corp_code'), raw.get('fiscal_year'), raw.get('rcept_no')) != (
                     target.corp_code, target.fiscal_year, target.rcept_no):
                 raise ValueError('검증 결과의 기업·기간·공시가 승인 범위와 다릅니다.')
             detail = to_plain(raw)
+            from fin_research.verify.diagnostics import split_diagnostics
+            detail['errors'],detail['warnings']=split_diagnostics(detail.get('errors',[]),detail.get('warnings',[]))
             detail['fact_ledger']=ledger
             detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
@@ -307,27 +314,33 @@ class LiveBackend(MockBackend):
                 if label != 'match':
                     claim=next((c for c in detail.get('claims',[]) if c['id']==verdict['claim_id']),{})
                     category=verdict.get('reason_code')
+                    from fin_research.tools.financial_expression import resolve_expression,expression_label
+                    subject=expression_label(resolve_expression(claim.get('item',''),claim.get('operation','level'),claim.get('base_item'),claim.get('value_kind','level')))
                     category='actual_error' if label=='mismatch' else category if category in ('missing_data','unsupported','unclear_basis') else ('missing_data' if label=='not_found' else 'unsupported')
                     result.issues.append(Issue(code=f'verdict_{label}', detail=verdict.get('explanation', label),
                           severity='blocking' if label == 'mismatch' else 'warning', target_key=target.key,
-                          category=category,subject=claim.get('base_item') or claim.get('item',''),
+                          category=category,subject=subject,location=claim.get('text',''),
                           subtopic_ids=verdict_topics(detail, verdict, run.findings.get(target.key, [])) if label == 'mismatch' else [],
                           retryable=label == 'mismatch'))
-            from fin_research.verify.accounts import normalize_name
-            matched={normalize_name(c.get('base_item') or c['item']) for c in detail.get('claims',[])
+            from fin_research.tools.financial_expression import requirement_key
+            matched={requirement_key(c['item'],c.get('operation','level'),c.get('base_item'),c.get('value_kind','level')) for c in detail.get('claims',[])
                      if any(v['claim_id']==c['id'] and v['label']=='match' for v in detail.get('verdicts',[]))}
-            matched.update(normalize_name(f['label']) for f in ledger)
+            matched.update(requirement_key(f['label']) for f in ledger)
             for item in run.request.required_verification_items:
-                if normalize_name(item) not in matched:
+                if requirement_key(item) not in matched:
                     result.issues.append(Issue(code='required_verification_missing',detail=f'필수 항목 {item}의 검증을 완료하지 못했습니다.',
                         target_key=target.key,subject=item,category='missing_data',severity='blocking'))
             if detail.get('errors'):
                 result.issues.append(Issue(code='verification_error', detail='주장 추출·검증 중 오류가 남아 있습니다.',
                                           severity='blocking', target_key=target.key))
+            if detail.get('warnings'):
+                result.issues.append(Issue(code='verification_scope_partial',detail=' / '.join(detail['warnings']),
+                    category='review_required',target_key=target.key))
             if not detail.get('verdicts'):
                 result.issues.append(Issue(code='no_numeric_verdict', detail='수치 검증 결과가 없습니다.', target_key=target.key))
-            missing = unchecked_metrics([Finding.model_validate(f) for f in run.findings.get(target.key, [])],
-                                        text, detail.get('claims') or [])
+            # 직접 검증한 사실은 LLM의 주장 개수 제한 때문에 미검증으로 되돌리지 않는다.
+            checked=list(detail.get('claims') or [])+[{'item':f['label']} for f in ledger]
+            missing = unchecked_metrics([Finding.model_validate(f) for f in run.findings.get(target.key, [])],text,checked)
             if missing:
                 result.issues.append(Issue(code='claims_incomplete', detail='검증에서 빠진 지표: ' + ', '.join(missing),
                                           target_key=target.key))

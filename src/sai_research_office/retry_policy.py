@@ -4,6 +4,7 @@ from __future__ import annotations
 NON_SEARCH_CODES = {'verdict_unverifiable', 'verdict_not_found', 'semantic_review_required',
                     'claims_incomplete', 'no_numeric_verdict', 'source_review_partial', 'verification_error'}
 TERMINAL_REASONS = {'repeated_query', 'no_new_evidence', 'no_next_query', 'budget_exceeded',
+                    'max_rounds',
                     'invalid_denominator', 'context_mismatch', 'needs_clarification'}
 
 
@@ -25,7 +26,7 @@ def pending_finding(finding):
 def normalize_issue(run, issue, stage='collection'):
     """모델이 같은 경고를 재검색 대상으로 복사해도 코드의 재시도 정책을 유지한다. 오류 자체는 지우지 않는다."""
     from .verification_policy import classify_issue
-    issue=classify_issue(run,issue)
+    issue=classify_issue(run,issue,stage)
     retryable = issue.retryable
     if issue.code in NON_SEARCH_CODES:
         retryable = False
@@ -38,7 +39,7 @@ def normalize_issue(run, issue, stage='collection'):
 
 def numeric_recheck(run, key, topic):
     """숫자 불일치가 해당 주제에 명시된 경우에만 완료한 숫자 조회를 다시 실행한다."""
-    return any(i.code == 'verdict_mismatch' and i.target_key == key and topic in i.subtopic_ids
+    return any(i.code in ('verdict_mismatch','fact_mismatch') and i.target_key == key and topic in i.subtopic_ids
                for i in (run.verification.issues if run.verification else []))
 
 
@@ -54,7 +55,9 @@ def selected_for_kind(run, selected, kind):
             elif kind == 'numeric':
                 wanted = numeric_recheck(run, key, topic) or any(pending_question(q, 'numeric') for q in previous.get('question_results', []))
             elif previous.get('question_results'):
-                wanted = any(pending_question(q) for q in previous['question_results'])
+                wanted = any(pending_question(q) for q in previous['question_results']) or any(
+                    i.code=='verdict_mismatch' and i.location and i.target_key==key and topic in i.subtopic_ids
+                    for i in (run.verification.issues if run.verification else []))
             else:
                 wanted = pending_finding(previous)
             if wanted:

@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src'))
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -49,14 +51,21 @@ def build_xml_chunks(records: list[dict[str, Any]], chunk_size: int, chunk_overl
         documents.append(
             Document(
                 page_content=search_context + normalize_search_text(text),
-                metadata={key: value for key, value in record.items() if key != "text"},
+                metadata={key: value for key, value in record.items() if key not in ('text','table_structure_json')},
             )
         )
 
     if not documents:
         raise ValueError("청킹할 XML 문서가 없습니다.")
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-    chunks = splitter.split_documents(documents)
+    from fin_research.ingestion.xml_layout import split_layout_text,TABLE_START
+    chunks=[]
+    for document in documents:
+        if TABLE_START in document.page_content:
+            context=f"[검색 문맥 | {document.metadata['section']} | {document.metadata['title']}]"
+            chunks.extend(Document(page_content=piece,metadata=document.metadata) for piece in
+                split_layout_text(document.page_content,context,chunk_size,chunk_overlap,splitter))
+        else:chunks.extend(splitter.split_documents([document]))
     per_document: defaultdict[str, int] = defaultdict(int)
     result: list[dict[str, Any]] = []
     for chunk in chunks:

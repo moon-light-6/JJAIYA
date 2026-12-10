@@ -155,7 +155,7 @@ def statements_section(findings: list[Finding]) -> str:
     for finding in findings:
         for result in finding.question_results:
             for number in result.numbers:
-                if number.unit != "원":
+                if number.unit != "원" or number.metric.startswith(('difference:','growth_rate:')):
                     continue
                 first = numbers.setdefault(number.metric, number)
                 if first is not number and Decimal(first.value) != Decimal(number.value):

@@ -319,6 +319,11 @@ class OfficeService:
                 for issue in recommendations:
                     if issue.retryable and issue.target_key:
                         pending.setdefault(issue.target_key, []).extend(issue.subtopic_ids)
+                # 질문 수 한도 때문에 아직 실행하지 않은 설명은 남은 상위 라운드에서 처리한다.
+                # 검색 한도를 이미 소진한 질문은 경고로 남기고 같은 검색을 다시 시작하지 않는다.
+                from .retry_policy import selected_for_kind
+                unfinished=selected_for_kind(run,{key:[f['subtopic_id'] for f in values] for key,values in run.findings.items()},'document')
+                for key,topics in unfinished.items():pending.setdefault(key,[]).extend(topics)
                 if pending and run.research_round < run.request.max_research_rounds:
                     selected = {key: list(dict.fromkeys(ids)) for key, ids in pending.items() if ids}
                     self.emit(run, 'research_requested', targets=selected)

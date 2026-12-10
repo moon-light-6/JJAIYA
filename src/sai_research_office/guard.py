@@ -30,8 +30,16 @@ def plan_checks(run) -> Verification:
                 raise ValueError('기업·기간·기준 불일치')
             if not plan.objective.strip() or len({s.id for s in plan.subtopics}) != len(plan.subtopics):
                 raise ValueError('목적 누락 또는 중복 주제')
-            if any(not (s.questions or s.db_items or s.db_ratios) or any(not q.strip() for q in s.questions) for s in plan.subtopics):
+            if set(run.request.required_research_topics)-{s.id for s in plan.subtopics}:
+                raise ValueError('필수 설명 주제가 계획에 없습니다.')
+            if any(not (s.questions or s.db_items or s.db_ratios or s.account_items or s.changes) or any(not q.strip() for q in s.questions) for s in plan.subtopics):
                 raise ValueError('실행할 업무 누락')
+            from fin_research.research.loop.planner import ResearchPlan
+            for topic in plan.subtopics:
+                if topic.db_items or topic.db_ratios or topic.account_items or topic.changes:
+                    ResearchPlan(status='ready',metrics=topic.db_items,ratios=topic.db_ratios,
+                                 account_items=topic.account_items,changes=topic.changes,
+                                 document_question=None,reason='계획 단계의 조회·계산 계약 검사')
         except (ValidationError, ValueError):
             result.issues.append(Issue(code='invalid_plan', severity='blocking', target_key=target.key,
                                        detail='조사 계획의 형식·대상·기간·기준 또는 질문을 확인해야 합니다.'))
@@ -58,6 +66,10 @@ async def inspect(backend, run, stage: str) -> Verification:
         result = await backend.verify(run, final=stage == 'report')
         from .service import audit_links
         result.issues.extend(audit_links(run))
+        if stage=='collection' and not any(f.get('evidence_ids') and f.get('summary','').strip()
+                for findings in run.findings.values() for f in findings):
+            result.issues.append(Issue(code='no_usable_result',detail='인용 가능한 조사 결과가 없어 빈 보고서를 생성하지 않습니다.',
+                category='missing_data',severity='blocking'))
         result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
         if stage == 'report' and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
             result.issues.append(Issue(code='missing_draft', severity='blocking', detail='대상 기업의 보고서가 누락되었습니다.'))
@@ -72,7 +84,10 @@ def record(run, stage, result, emit) -> list[Issue]:
     llm_issues = [normalize_issue(run, Issue.model_validate(i), stage) for i in (llm or {}).get('issues', [])]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
-    errors = [i for i in python_issues if i.severity == 'blocking' or i.retryable] + [i for i in llm_issues if i.severity == 'blocking' or i.retryable]
+    def blocks(issue):
+        # 수집 단계의 '추가 검색 가능'과 '진행 금지'를 분리한다. 실제 오류·필수 누락만 차단한다.
+        return issue.severity=='blocking' or (stage!='collection' and issue.retryable)
+    errors = [i for i in python_issues if blocks(i)] + [i for i in llm_issues if blocks(i)]
     # LLM 오류도 현재 검증 결과와 사람 화면에 남기며 Python 불일치를 제거하지 않는다.
     result.issues.extend(llm_issues)
     result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
@@ -80,10 +95,10 @@ def record(run, stage, result, emit) -> list[Issue]:
     serialized = json.dumps(artifact, ensure_ascii=False, sort_keys=True, default=str)
     entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round,
              'attempt': run.guard_retries.get(f'r{run.revision}:{stage}', 0) + 1,
-             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(i.severity == 'blocking' or i.retryable for i in python_issues),
+             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(blocks(i) for i in python_issues),
                  'issues': [i.model_dump() for i in python_issues]},
              'llm': {'enabled': run.request.agent_guard_enabled, 'executed': llm is not None,
-                 'passed': not any(i.severity == 'blocking' or i.retryable for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
+                 'passed': not any(blocks(i) for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
              'passed': not errors, 'artifact_sha256': sha256(serialized.encode()).hexdigest(), 'artifact': artifact}
     run.guard_history.append(entry)
     emit('guard_checked', stage=stage, attempt=entry['attempt'], passed=entry['passed'],

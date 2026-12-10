@@ -59,6 +59,8 @@ class ClaimDraft(BaseModel):
     operation: Literal['level', 'difference', 'growth_rate'] = Field(default='level',
         description='기본 실적 level, 두 기간 차이 difference, 전년 대비 증감률 growth_rate')
     base_item: str | None = Field(default=None, description='계산 대상 기본 계정명. 매출액 증감률의 기본 계정은 매출액')
+    statement_type: Literal['unknown','BS','IS','CIS','CF','NOTE'] = Field(default='unknown',description='주장 원문의 표 종류. 주석 NOTE와 현금흐름 조정 CF를 혼동하지 않는다')
+    value_role: Literal['unknown','amount','result','expense_amount','signed_effect','cashflow_adjustment'] = Field(default='unknown',description='금액 자체, 실적 결과, 비용 금액, 손익 기여, 현금흐름 조정을 구분한다')
     page: int | None = Field(default=None, description="주장이 있는 PDF 쪽 번호 (1부터)")
 
 
@@ -145,6 +147,8 @@ class VerifyState(TypedDict, total=False):
     verdicts: Annotated[list[Verdict], override_reducer]
     summary: dict[str, int]
     errors: Annotated[list[str], operator.add]
+    warnings: Annotated[list[str], operator.add]
+    coverage: dict
     step: str
 
 
@@ -168,3 +172,5 @@ class VerifyOutput(TypedDict):
     verdicts: list[Verdict]
     summary: dict[str, int]
     errors: list[str]
+    warnings: list[str]
+    coverage: dict

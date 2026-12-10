@@ -78,19 +78,8 @@ def _clean(text: str) -> str:
 def _table_text(table: ElementTree.Element) -> str:
     """표 행과 셀의 순서를 보존한 검색용 텍스트를 만든다."""
 
-    rows: list[str] = []
-    for row in table.iter("TR"):
-        cells = [
-            _clean(raw_cell_text(cell))
-            for cell in row
-            # TE: 사업보고서 본문 재무제표의 XBRL 값 셀 (감사보고서는 TD·TU)
-            if cell.tag in {"TD", "TH", "TU", "TE"} and _clean(raw_cell_text(cell))
-        ]
-        if cells:
-            rows.append(" | ".join(cells))
-    if rows:
-        return "\n".join(rows)
-    return _clean(raw_cell_text(table))
+    from .xml_layout import table_text
+    return table_text(table)
 
 
 def element_text(element: ElementTree.Element) -> str:
@@ -98,6 +87,14 @@ def element_text(element: ElementTree.Element) -> str:
 
     if element.tag == "TABLE":
         return _table_text(element)
+    if element.tag in ('P','TITLE','SPAN','TD','TH','TU','TE') and not any(True for _ in element.iter('TABLE')):
+        return _clean(raw_cell_text(element))
+    if list(element):
+        # LIBRARY·SECTION·TABLE-GROUP 안의 표도 재귀적으로 처리한다. itertext로 평탄화하지 않는다.
+        parts=[_clean(element.text or '')]
+        for child in element:
+            parts.extend([element_text(child),_clean(child.tail or '')])
+        return '\n'.join(p for p in parts if p)
     return _clean(raw_cell_text(element))
 
 
@@ -253,7 +250,9 @@ def _record(
     """XML 위치를 보존한 검색용 문서 한 건을 만든다."""
 
     location = locations[id(element)]
+    from .xml_layout import table_metadata
     return {
+        **table_metadata(element,locations),
         # 기존 청커의 문서 식별 방식과 맞추기 위해 page_id를 사용한다.
         "page_id": f"{corp_code}_{fiscal_year}_{scope}_xml_{sequence:04d}",
         "text": text,
@@ -462,6 +461,7 @@ def build_xml_documents(
         records.append(record)
 
     metadata = {
+        'table_layout_version':2,
         "source_format": "xml",
         "source_xml": filename,
         # 감사보고서가 없어 사업보고서 본문에서 추출했는지 기록 (정답 위치 XPath 형식이 다름)

@@ -30,8 +30,7 @@ def export_snapshot(store, run_id, output):
                 match=re.fullmatch(r'(\d{4})년 (.+): (-?[\d.]+)원',e.get('text',''))
                 if not match: continue
                 year,name,amount=match.groups(); alias=find_alias(name)
-                if not alias: continue
-                metric='operating_profit' if alias.key=='operating_income' else alias.key
+                metric=('operating_profit' if alias.key=='operating_income' else alias.key) if alias else 'account:'+name
                 facts.append(FinancialFact(id=e['chunk_id'],metric=metric,value=amount,account_name=name,
                     context=FinancialContext(company=target.company,corp_code=target.corp_code,year=int(year),
                                              scope=target.scope,rcept_no=target.rcept_no)).model_dump(mode='json'))
@@ -62,11 +61,11 @@ class FrozenAccounts:
         self.facts=[FinancialFact.model_validate(f) for f in facts]
         self.target=target
 
-    def lookup(self, context, metrics=None, *, include_prior_equity=False):
+    def lookup(self, context, metrics=None, *, include_prior_equity=False,include_prior_metrics=()):
         """Researcher가 요구하는 수치 목록을 동일 기준의 저장 사실에서 선택한다."""
         selected=[]
         for metric in metrics:
-            years=[context.year-1,context.year] if include_prior_equity and metric=='total_equity' else [context.year]
+            years=[context.year-1,context.year] if (include_prior_equity and metric=='total_equity') or metric in include_prior_metrics else [context.year]
             for year in years:
                 expected=context.model_copy(update={'year':year})
                 found=[f for f in self.facts if f.metric==metric and f.context==expected]
@@ -81,8 +80,7 @@ class FrozenAccounts:
     def account_lookup(self, corp, year, item, scope='consolidated', period='current'):
         """기존 수치 검증기의 AccountStore 계약에 맞춰 당기·전기를 반환한다."""
         alias=find_alias(item)
-        if not alias:return None
-        metric='operating_profit' if alias.key=='operating_income' else alias.key
+        metric=('operating_profit' if alias.key=='operating_income' else alias.key) if alias else 'account:'+item
         scope='consolidated' if scope=='unknown' else scope
         context=FinancialContext(company=self.target.company,corp_code=corp,year=year,
             scope=scope,rcept_no=self.target.rcept_no)

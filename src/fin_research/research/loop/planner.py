@@ -11,6 +11,20 @@ from fin_research.tools.financial_models import FinancialContext, Metric, RatioN
 from fin_research.tools.financial_catalog import capabilities, CATALOG
 
 
+class PeriodChange(BaseModel):
+    """동일 공시의 당기·전기를 비교할 기본 지표와 공통 연산만 지정한다."""
+    model_config=ConfigDict(extra='forbid')
+    metric: str = Field(min_length=1,max_length=208)
+    operation: Literal['difference','growth_rate']
+
+    @model_validator(mode='after')
+    def supported_input(self):
+        """등록 지표 또는 정확한 DB 계정 조회만 계산 입력으로 허용한다."""
+        if self.metric not in CATALOG and not (self.metric.startswith('account:') and self.metric[8:].strip()):
+            raise ValueError('계산 입력은 기본 지표 또는 account:계정명이어야 합니다.')
+        return self
+
+
 class ResearchPlan(BaseModel):
     """모델은 요구사항만 선택하며 실행 코드·SQL·조회 기준을 임의로 만들지 않는다."""
 
@@ -20,6 +34,7 @@ class ResearchPlan(BaseModel):
     account_items: list[str] = Field(default_factory=list,max_length=20,
         description='지원 목록 밖의 실제 DB 계정명 또는 표준 계정 ID. 정확한 이름만 조회하며 추정 매칭하지 않는다')
     ratios: list[RatioName] = Field(max_length=4)
+    changes: list[PeriodChange] = Field(default_factory=list,max_length=20)
     document_question: str | None
     reason: str = Field(min_length=1)
     unsupported_items: list[str] = Field(default_factory=list, description="현재 처리할 수 없는 요구만 별도 기록. 지원 항목은 계속 실행")
@@ -33,7 +48,7 @@ class ResearchPlan(BaseModel):
             raise ValueError("설명 검색 질문은 비어 있을 수 없습니다.")
         if any(not name.strip() or len(name)>200 for name in self.account_items) or len(set(self.account_items))!=len(self.account_items):
             raise ValueError('DB 계정명은 비어 있지 않은 중복 없는 이름이어야 합니다.')
-        has_actions = bool(self.metrics or self.account_items or self.ratios or self.document_question)
+        has_actions = bool(self.metrics or self.account_items or self.ratios or self.changes or self.document_question)
         if self.status == "ready" and not has_actions:
             raise ValueError("실행할 조사가 없습니다.")
         if self.status == "needs_clarification" and has_actions:

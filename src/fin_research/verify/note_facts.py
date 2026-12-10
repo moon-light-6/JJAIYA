@@ -47,12 +47,18 @@ def extract_note_facts(evidences, context):
         source=str(evidence.get('source_file') or '')
         meta=evidence.get('metadata') or {}
         receipt=evidence.get('rcept_no') or meta.get('rcept_no')
+        if meta.get('corp_code') and meta['corp_code']!=context.corp_code:
+            continue
+        if meta.get('scope') and meta['scope']!=context.scope:
+            continue
         if receipt and receipt!=context.rcept_no:
             continue
         if not receipt and context.rcept_no not in source:
             continue
         for quote in re.split(r'\n|(?<=[다요])\.\s+',evidence.get('text','')):
             for match in pattern.finditer(quote):
+                if re.search(r'USD|JPY|EUR|CNY|달러|유로|위안|외화',quote,re.I):
+                    continue
                 label,value,unit=match.group('label','value','unit')
                 unit=re.sub(r'\s+','',unit)
                 metric='litigation_count' if unit=='건' else 'litigation_claim_amount'

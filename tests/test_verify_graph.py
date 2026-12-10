@@ -101,7 +101,9 @@ class TestGraph(unittest.TestCase):
         result = self.run_graph(response, budget=budget)
 
         self.assertEqual(set(result), {"company", "corp_code", "fiscal_year", "rcept_no",
-                                       "claims", "verdicts", "summary", "errors"})
+                                       "claims", "verdicts", "summary", "errors",'warnings','coverage'})
+        self.assertEqual(result['coverage']['selected'],3)
+        self.assertEqual(result['warnings'],[])
         self.assertEqual((result["company"], result["corp_code"], result["fiscal_year"]), ("NAVER", "00266961", 2025))
         self.assertEqual(result["rcept_no"], RCEPT)  # companies.yaml에 없으면 DB 공시 번호로 채움
         self.assertEqual([v.claim_id for v in result["verdicts"]], ["C1", "C2", "C3"])  # 주장 순서

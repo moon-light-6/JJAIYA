@@ -35,6 +35,8 @@ def canonical_ratio(key):
 def capabilities():
     """Brief와 Planner가 같은 조회·계산 지원 목록을 확인하도록 안내문을 만든다."""
     return {"metrics": {key: item["label"] for key, item in CATALOG.items()},
+            'account_lookup':'account_items에 실제 DB 계정명 또는 표준 ID를 지정하면 정확히 조회한다. 유사 계정 추정·합산은 하지 않는다.',
+            'period_changes':'changes에 metric(기본 지표 또는 account:계정명), operation(difference/growth_rate)을 지정한다. 동일 공시의 당기·전기만 비교한다.',
             "ratios": {"debt_ratio": "부채비율", "current_ratio": "유동비율",
                        "roe": "평균 전체자본 ROE", "operating_margin": "영업이익률"},
             "limits": "단일 기업·단일 사업연도·선택한 연결/별도·동일 공시의 원화 연간 실적. 업계 비교·부문별 비율·임의 계산 미지원."}

@@ -1,0 +1,61 @@
+"""금액·손익 기여·현금흐름 조정을 구분한다. 손실이라는 단어만 보고 모든 금액을 음수로 만들지 않는다."""
+import re
+from decimal import Decimal,ROUND_HALF_UP
+from fin_research.verify.accounts import find_alias
+
+
+def statement_basis(claim):
+    """명시된 표와 원문 문맥이 충돌하면 모호함으로 반환한다."""
+    inferred='CF' if re.search(r'현금흐름표|비현금\s*조정|현금흐름\s*조정',claim.text) else (
+        'NOTE' if re.search(r'주석|순손익\s*표|금융비용의\s*세부',claim.text) else 'unknown')
+    if claim.statement_type!='unknown' and inferred!='unknown' and claim.statement_type!=inferred:
+        return 'conflict'
+    return claim.statement_type if claim.statement_type!='unknown' else inferred
+
+
+def lookup_for_claim(store,claim,corp,year,item,scope,period):
+    """원문 표 종류가 있으면 해당 표에 한정하고 다른 표의 동명 계정으로 대체하지 않는다."""
+    basis=statement_basis(claim)
+    statements={'CF':('CF',),'BS':('BS',),'IS':('IS','CIS'),'CIS':('IS','CIS'),'NOTE':('IS','CIS','BS')}.get(basis)
+    if basis=='conflict':return None
+    if statements and hasattr(store,'lookup_statement'):
+        return store.lookup_statement(corp,year,item,scope,period,statements)
+    found=store.lookup(corp,year,item,scope,period)
+    return None if found and statements and found.sj_div not in statements else found
+
+
+def comparable_amount(claim,found):
+    """확인된 현금흐름 이익 차감만 부호를 맞추고, 알 수 없는 조정 개념은 비교를 보류한다."""
+    basis=statement_basis(claim)
+    identifier=found.account_id or ''
+    is_adjustment=found.sj_div=='CF' and 'AdjustmentsFor' in identifier
+    if basis=='conflict':return None
+    if is_adjustment and basis!='CF':return None
+    amount=found.amount
+    if is_adjustment and claim.value_role!='amount' and re.search(r'AdjustmentsForGains?(?:On|From)',identifier):
+        # XBRL 조정 계정의 이익 금액은 양수여도 현금흐름 표에서는 차감한다.
+        amount=-abs(amount)
+    signed_effect=claim.value_role=='signed_effect' or (claim.value_role=='unknown' and basis=='NOTE' and re.search(r'순손익\s*표',claim.text))
+    if signed_effect and not is_adjustment:
+        if re.search(r'비용|차손|손실',claim.item):amount=-abs(amount)
+    return amount
+
+
+def result_loss(claim):
+    """영업손실·당기순손실은 결과값으로 음수다. 비용 항목의 '손실'과 구분한다."""
+    alias=find_alias(claim.base_item or claim.item)
+    return bool('손실' in claim.item and not re.search(r'\(\s*손실\s*\)',claim.item)
+                and alias and alias.key in ('operating_income','net_income'))
+
+
+def rounded_operand_difference(claim,current,previous,value):
+    """명시된 두 반올림 입력의 차이와 같을 때만 정밀도 차이를 식별한다. 허용 오차를 넓히지 않는다."""
+    from fin_research.verify.numbers import UNIT_SCALE,normalize_unit,decimal_places,parse_number
+    unit=normalize_unit(claim.unit)
+    if unit not in UNIT_SCALE or claim.value is None:return False
+    scale=Decimal(UNIT_SCALE[unit]);step=Decimal(10)**-decimal_places(claim.value)
+    first=(Decimal(str(current))/scale).quantize(step,rounding=ROUND_HALF_UP)
+    second=(Decimal(str(previous))/scale).quantize(step,rounding=ROUND_HALF_UP)
+    pattern=r'([△▲−-]?\d[\d,]*(?:\.\d+)?)\s*'+r'\s*'.join(map(re.escape,unit))
+    amounts={Decimal(str(parse_number(v))) for v in re.findall(pattern,claim.text) if parse_number(v) is not None}
+    return first in amounts and second in amounts and first-second==Decimal(str(value))

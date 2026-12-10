@@ -40,3 +40,18 @@ def calculate_period_change(current, previous, operation):
     if operation=='level':
         return current
     raise ValueError('허용하지 않은 연산입니다.')
+
+
+def expression_label(expression):
+    """기본 실적과 그 증감 계산을 사람에게 보여 줄 때도 구분한다."""
+    return expression.item+{'level':'','difference':' 증감액','growth_rate':' 증감률'}[expression.operation]
+
+
+def requirement_key(item, operation='level', base_item=None, value_kind='level'):
+    """필수 항목 판정에서 이름의 별칭은 통일하고 실적·증감·증감률은 다른 요구로 유지한다."""
+    from fin_research.verify.accounts import find_alias,normalize_name
+    expression=resolve_expression(item,operation,base_item,value_kind)
+    alias=find_alias(expression.item)
+    name=normalize_name(expression.item)
+    if name in ('roe','자기자본이익률','자기자본수익률','평균전체자본roe','평균자기자본이익률'):name='roe'
+    return (alias.key if alias else name,expression.operation)

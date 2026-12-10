@@ -132,7 +132,8 @@ def convert_result(question: str, result: dict, context: FinancialContext, prefi
 def number_summary(numbers: list[ResearchNumber]) -> str:
     """이미 확인한 숫자를 다시 모델에 맡기지 않고 출처와 함께 재작성한다."""
     from fin_research.research.loop.tool_graph import LABELS
-    return "\n".join(f"{LABELS.get(n.metric, n.metric)}: {format(Decimal(n.value), ',.4f').rstrip('0').rstrip('.') if n.unit == '%' else format(Decimal(n.value), ',f')}{n.unit} "
+    from sai_research_office.fact_ledger import metric_label
+    return "\n".join(f"{LABELS.get(n.metric, metric_label(n.metric,n.account_name))}: {format(Decimal(n.value), ',.4f').rstrip('0').rstrip('.') if n.unit == '%' else format(Decimal(n.value), ',f')}{n.unit} "
                      + " ".join(f"[{s}]" for s in n.source_ids) for n in numbers)
 
 
@@ -182,6 +183,8 @@ def evidence_candidate(evidence, context):
     metadata = evidence.get("metadata") or {}
     source_format = "db" if evidence.get("source_file") == "fin.dart_financial_accounts" else metadata.get("source_format") or ("xml" if evidence.get("source_xpath") or metadata.get("source_xpath") else "pdf")
     return {**evidence, "source_xpath": evidence.get("source_xpath") or metadata.get("source_xpath"),
+            'table_layout_version':evidence.get('table_layout_version') or metadata.get('table_layout_version'),
+            'table_structure_hash':evidence.get('table_structure_hash') or metadata.get('table_structure_hash'),
             "title": evidence.get("title") or metadata.get("title"),
             "source_format": source_format, "context_key": context.model_dump_json()}
 
@@ -271,10 +274,18 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                         summary="조사 조건을 확인하지 못했습니다.", limitations=[str(exc)], retryable=False)]}
         records = [r.model_copy(deep=True) for r in previous.question_results] if previous else [
             QuestionFinding(question=q, retry_question=q) for q in subtopic.questions]
-        if not previous and (subtopic.db_items or subtopic.db_ratios):
+        if not previous and (subtopic.db_items or subtopic.db_ratios or subtopic.account_items or subtopic.changes):
             records.insert(0, QuestionFinding(question=f"{brief.company} {context.year}년 {context.scope} 템플릿 숫자 조회",
                                               task_kind="numeric"))
         task_kind = inp.get("task_kind")  # Office만 숫자·문서 담당을 분리하며 기존 호출은 전체 실행한다.
+        correction_indexes=set()
+        # Guard가 잘못된 설명 문장을 특정하면 완료 상태여도 해당 문장만 보완 대상으로 되돌린다.
+        for correction in inp.get('document_corrections',[]):
+            for record_index,record in enumerate(records):
+                if record.task_kind!='numeric' and correction['text'] in record.summary:
+                    record.status,record.retryable='partial',True
+                    correction_indexes.add(record_index)
+                    record.retry_question=record.question+' 원문을 근거로 다음 오류 문장을 정정하라: '+correction['text']+' / '+correction['detail']
         if task_kind == "numeric" and inp.get("force_numeric"):
             for record in records:
                 if record.task_kind == "numeric":
@@ -284,7 +295,7 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
         numeric = [i for i in pending if records[i].task_kind == "numeric"]
         questions = [i for i in pending if records[i].task_kind != "numeric"]
         # 앞선 미완료 질문의 재시도 때문에 감사의견 등 미실행 질문이 계속 밀리지 않게 한다.
-        questions.sort(key=lambda index: bool(records[index].attempts))
+        questions.sort(key=lambda index: (index not in correction_indexes,bool(records[index].attempts)))
         for index in numeric + questions[:limit]:
             old = records[index]
             question = old.retry_question or old.question
@@ -309,8 +320,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                 override = None
                 if old.task_kind == "numeric":
                     override = {"status": "ready", "metrics": subtopic.db_items, "ratios": subtopic.db_ratios,
+                                'account_items':subtopic.account_items,'changes':subtopic.changes,
                                 "document_question": None, "reason": "템플릿에 지정된 숫자를 공통 도구로 조회"}
-                elif subtopic.db_items or subtopic.db_ratios or subtopic.fixed_questions or (old.attempts and old.numbers):
+                elif subtopic.db_items or subtopic.db_ratios or subtopic.account_items or subtopic.changes or subtopic.fixed_questions or (old.attempts and old.numbers):
                     override = {"status": "ready", "metrics": [], "ratios": [],
                                 "document_question": question, "reason": "숫자는 유지하고 설명만 조사"}
                 options = {"plan_override": override} if override is not None else {}

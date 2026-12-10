@@ -42,13 +42,15 @@ class OfficeRequest(Contract):
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
-    max_total_tokens: int = Field(default=1200000, ge=1, le=10000000)
+    max_total_tokens: int = Field(default=3000000, ge=1, le=10000000)
     max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
     meeting_followups: int = Field(default=4, ge=0, le=12)
     required_verification_items: list[str] = Field(default_factory=list,
         description='반드시 검증되어야 하는 항목명. 자료 부족·미지원이어도 이 항목은 최종 진행을 차단한다')
+    required_research_topics: list[str] = Field(default_factory=list,
+        description='설명까지 완료해야 하는 필수 주제 ID. 선택 주제의 설명 미완료는 한계로 남기고 진행한다')
 
     @model_validator(mode="after")
     def valid_agents(self):
@@ -92,6 +94,7 @@ class Issue(Contract):
     retryable: bool = False
     category: Literal['unspecified','actual_error','missing_data','unsupported','unclear_basis','review_required'] = 'unspecified'
     subject: str = ''
+    location: str = ''
 
 
 class Verification(Contract):

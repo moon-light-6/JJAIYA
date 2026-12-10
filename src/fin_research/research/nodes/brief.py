@@ -27,6 +27,7 @@ from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.supervisor import dispatch
 from fin_research.research.state import Brief, ClarifyResult, ResearchState, SubTopic, SubtopicId
 from fin_research.tools.financial_catalog import capabilities, canonical_metric, canonical_ratio, CATALOG
+from fin_research.research.loop.planner import PeriodChange
 
 TEMPLATE_PATH = PROJECT_ROOT / "configs" / "report_template.yaml"
 
@@ -42,6 +43,8 @@ class SubTopicDraft(BaseModel):
     metrics: list[str] = Field(
         default_factory=list, description="템플릿 필수 지표 외에 추가로 확인할 지표"
     )
+    account_items: list[str] = Field(default_factory=list,max_length=20,description='추가로 정확히 조회할 실제 DB 계정명 또는 표준 ID')
+    changes: list[PeriodChange] = Field(default_factory=list,max_length=20,description='기본 지표와 difference/growth_rate 연산으로 정의한 전년 대비 계산')
 
 
 class BriefDraft(BaseModel):
@@ -162,6 +165,8 @@ def build_brief(
             fixed_questions=fixed,
             db_items=[canonical_metric(key) for key in spec.get("db_items", [])],
             db_ratios=[canonical_ratio(key) for key in spec.get("db_ratios", [])],
+            account_items=_unique(item.account_items) if item else [],
+            changes=[c.model_dump() for c in item.changes] if item else [],
         ))
 
     focus_text = f" ({', '.join(clarify.focus)} 중점)" if clarify.focus else ""

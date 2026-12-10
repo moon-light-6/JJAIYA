@@ -148,6 +148,8 @@ Guard①은 수집 전 계획의 요구사항·범위·권한·수집 경로만 
 
 ## 테스트
 
+지표·공통 증감 계산·DB 계정 직접 조회·검증된 사실 장부·주석 측정값 및 Guard 분류 정책은 [재무 사실 검증 구조](docs/financial_fact_verification.md)에 정리했다. 기존 API 판정값은 유지하고 세부 사유와 한계 분류를 추가한다.
+
 GPT·Claude·Gemini·DeepSeek를 같은 저장 근거로 비교하는 명령과 지표 정의는 [모델 비교 실행 안내](docs/office_model_comparison.md)를 참고한다. 사람의 계획·최종 승인 절차를 유지하며 오류 횟수, 관측 토큰, 실행 시간을 CSV·JSON·Markdown으로 저장한다.
 
 ```cmd

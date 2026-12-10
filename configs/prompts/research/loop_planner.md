@@ -20,6 +20,10 @@ financing_cash_flow(재무활동현금흐름), cash_and_equivalents(현금및현
 operating_margin(영업이익률)만 지원한다. 비율만 물으면 metrics는 비워도 된다. 입력 지표는 코드가 자동 조회한다.
 ROE는 전체 당기순이익과 기초·기말 자본총계를 사용하며 기초 자본이 없으면 추정하지 않는다.
 조회에 필요한 SQL, 계산 코드, 임의 공식은 만들지 않는다.
+전년 대비 증감액·증감률은 changes에 기본 metric과 operation을 적는다.
+예: 매출액 증감액은 revenue + difference, 매출원가 증감률은 account:매출원가 + growth_rate.
+코드가 같은 공시의 당기·전기 값을 조회한다. 전기 값이 없거나 0 이하 기준의 증감률은 계산을 보류한다.
+단순 증감은 별도 지표명을 metrics에 만들지 않는다. 변화의 원인은 document_question으로 따로 조사한다.
 
 원인·배경·정책 등 문서 설명이 필요한 경우 document_question에 회사·연도·기준이 포함된 검색 질문을 적는다.
 숫자 조회·비율 계산 요구는 metrics/ratios에만 넣고 document_question에는 설명 부분만 분리해서 적는다.

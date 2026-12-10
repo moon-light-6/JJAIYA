@@ -35,7 +35,7 @@ class FinancialAccountTool:
         """읽기 전용 저장소를 주입해 실제 DB와 모의 DB에서 같은 처리를 사용한다."""
         self.store = store
 
-    def lookup(self, context: FinancialContext, metrics: list[str], *, include_prior_equity: bool = False) -> list[FinancialFact]:
+    def lookup(self, context: FinancialContext, metrics: list[str], *, include_prior_equity: bool = False, include_prior_metrics=()) -> list[FinancialFact]:
         """필요 계정만 읽고 ROE에 필요한 경우 전기말 자본도 같은 공시에서 확보한다."""
         if not metrics or any(metric not in ACCOUNT_SPECS and not (metric.startswith('account:') and 0<len(metric[8:])<=200) for metric in metrics):
             raise ValueError("지원하는 재무 지표를 지정하세요.")
@@ -76,7 +76,7 @@ class FinancialAccountTool:
                         or row.get("currency") != context.currency):
                     raise FinancialDataError("공시 계정의 기업·연도·기준·통화가 다릅니다.", "context_mismatch")
             fields = [("thstrm_amount", context.year)]
-            if metric == "total_equity" and include_prior_equity:
+            if (metric == "total_equity" and include_prior_equity) or metric in include_prior_metrics:
                 fields.append(("frmtrm_amount", context.year - 1))
             for field, year in fields:
                 available = [(row, _amount(row.get(field))) for row in candidates]

@@ -76,6 +76,11 @@ def normalize_name(name: str | None) -> str:
     return _NAME_NOISE.sub("", str(name or "")).lower()
 
 
+def is_nonfinancial_count(item):
+    """명백한 건수·인원·주식 수를 원화 계정 조회와 분리한다."""
+    return bool(re.search(r'(?:건수|인원수?|직원\s*수|종업원\s*수|주식\s*수)$',str(item)))
+
+
 @lru_cache(maxsize=4)
 def load_aliases(path: Path = ALIASES_PATH) -> dict[str, AliasSpec]:
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
@@ -200,9 +205,25 @@ class AccountStore:
         """행이 하나도 없으면 데이터 문제(not_found), 있는데 값이 없으면 항목 문제(unverifiable)."""
         return bool(self.rows(corp_code, fiscal_year, SCOPE_TO_FS_DIV[scope]))
 
+    def for_receipt(self, rcept_no):
+        """공유 캐시를 재사용하면서 선택한 접수번호의 행만 제공하는 읽기 전용 뷰를 만든다."""
+        from copy import copy
+        bound=copy(self)  # 실행별 연결/별도 해석을 담당하는 하위 클래스도 보존한다.
+        bound._fetch=lambda corp,year,scope:[r for r in self.rows(corp,year,scope) if r.get('rcept_no')==rcept_no]
+        bound._cache={};bound._lock=threading.Lock()
+        return bound
+
+    def lookup_statement(self, corp_code, fiscal_year, item, scope, period, statements):
+        """같은 이름이어도 손익 금액과 현금흐름 조정이 섞이지 않게 표 종류를 먼저 제한한다."""
+        rows=[r for r in self.rows(corp_code,fiscal_year,SCOPE_TO_FS_DIV[scope]) if r.get('sj_div') in statements]
+        spec=find_alias(item,self._aliases)
+        return select_value(rows,spec,period) if spec else select_exact_account(rows,item,period)
+
     def lookup(self, corp_code: str, fiscal_year: int, item: str,
                scope: str = "consolidated", period: str = "current") -> AccountValue | None:
         spec = find_alias(item, self._aliases)
+        if spec is None and is_nonfinancial_count(item):
+            return None
         if scope not in SCOPE_TO_FS_DIV:
             raise ValueError(f"scope는 {sorted(SCOPE_TO_FS_DIV)} 중 하나여야 합니다: {scope!r}")
         rows=self.rows(corp_code, fiscal_year, SCOPE_TO_FS_DIV[scope])

@@ -77,10 +77,14 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
             cited.append(source_id)
         for calculation in state["calculations"]:
             ids = [source_map[source] for source in calculation.source_ids]
-            numbers.append({"metric": calculation.metric, "value": str(calculation.value), "unit": "%",
+            numbers.append({"metric": calculation.metric, "value": str(calculation.value), "unit": calculation.unit,
                             "context": context.model_dump(), "source_ids": ids})
             display = format(calculation.value, ".4f").rstrip("0").rstrip(".")
-            lines.append(f"{LABELS[calculation.metric]}: 약 {display}% " + " ".join(f"[{source}]" for source in ids))
+            if calculation.metric.startswith(('difference:','growth_rate:')):
+                op,base=calculation.metric.split(':',1)
+                label=LABELS.get(base,base.removeprefix('account:'))+(' 증감액' if op=='difference' else ' 증감률')
+            else:label=LABELS[calculation.metric]
+            lines.append(f"{label}: 약 {display}{calculation.unit} " + " ".join(f"[{source}]" for source in ids))
             cited.extend(ids)
         findings = document.get("findings") or {}
         if findings.get("status") == "draft":
@@ -94,8 +98,8 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
         "metrics": "complete" if plan and (plan.metrics or plan.account_items) and all(
             any(number["metric"] == metric for number in numbers) for metric in list(plan.metrics)+['account:'+name for name in plan.account_items]
         ) else "unavailable" if plan and (plan.metrics or plan.account_items) else "not_requested",
-        "ratios": "complete" if plan and plan.ratios and len(state["calculations"]) == len(plan.ratios)
-        else "unavailable" if plan and plan.ratios else "not_requested",
+        "ratios": "complete" if plan and (plan.ratios or plan.changes) and len(state["calculations"]) == len(plan.ratios)+len(plan.changes)
+        else "unavailable" if plan and (plan.ratios or plan.changes) else "not_requested",
         "explanation": "complete" if (document.get("findings") or {}).get("status") == "draft"
         else "unavailable" if plan and plan.document_question else "not_requested",
     }
@@ -182,7 +186,8 @@ def run_tool_research(question: str, context: FinancialContext, persist_director
                 update["limitations"] = list(state["limitations"]) + executor.lookup_limitations
                 trace.append({"tool": "sql", "status": "ok", "detail": f"동일 공시의 금액 {len(facts)}개 확보"})
             elif action == "calc":
-                update["calculations"] = executor.calculate(state["plan"].ratios, state["facts"])
+                options={'changes':state['plan'].changes} if state['plan'].changes else {}
+                update["calculations"] = executor.calculate(state["plan"].ratios, state["facts"],**options)
                 update["limitations"] = list(state["limitations"]) + executor.calculation_limitations
                 if not update["calculations"] and executor.calculation_stop_reason:
                     update["stop_reason"] = executor.calculation_stop_reason

@@ -160,6 +160,10 @@ class RunAccountStore(AccountStore):
     def lookup(self, corp_code, fiscal_year, item, scope="unknown", period="current"):
         return super().lookup(corp_code, fiscal_year, item, self._scope(scope), period)
 
+    def lookup_statement(self,corp_code,fiscal_year,item,scope,period,statements):
+        """표 종류를 제한한 검증에서도 실행의 별도/연결 기준을 유지한다."""
+        return super().lookup_statement(corp_code,fiscal_year,item,self._scope(scope),period,statements)
+
 
 def verify_rows(target: SearchTarget, accounts: list[dict]) -> list[dict]:
     """OpenDART 계정을 검증용 행으로 바꾼다 (기존 적재 코드의 금액 변환 재사용)."""

@@ -43,9 +43,9 @@ class CalculationResult(BaseModel):
     """계산값과 이를 재현할 수 있는 입력 금액·출처를 보관한다."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    metric: RatioName
+    metric: RatioName | Annotated[str, Field(pattern=r'^(difference|growth_rate):.{1,240}$')]
     value: Decimal
-    unit: Literal["%"] = "%"
+    unit: Literal['%','원'] = '%'
     context: FinancialContext
     source_ids: list[str]
     inputs: dict[str, Decimal]

@@ -28,6 +28,8 @@ def material(run):
             cards.append({'id': f"{key}.{item['evidence_id']}", 'target_key': key,
                           'source_file': item['source_file'], 'chunk_id': item['chunk_id'],
                           'source_xpath': item.get('source_xpath'), 'pdf_page': item.get('pdf_page'),
+                          'table_layout_version':item.get('table_layout_version'),
+                          'table_structure_hash':item.get('table_structure_hash'),
                           'text': text[:5000], 'truncated': len(text) > 5000})
     return {'plans': run.plans, 'findings': run.findings, 'source_cards': cards,
             'fact_ledger':run.fact_ledger,'note_facts':run.note_facts,
@@ -84,7 +86,11 @@ async def verifying(backend, run, final):
                     '보완 가능한 미완료 질문이 있을 때만 retryable=true로 한다. 단순 권고·불확실성은 경고로 남긴다. '
                     'category는 실제 불일치 actual_error, 자료 부족 missing_data, 기능 미지원 unsupported, '
                     '기준 불명확 unclear_basis, 해석 검토 review_required로 구분한다. subject에 해당 항목명을 적는다. '
-                    '검증 불가를 숫자가 틀렸다는 의미로 표현하거나 검증 완료로 바꾸지 않는다.'}
+                    '검증 불가를 숫자가 틀렸다는 의미로 표현하거나 검증 완료로 바꾸지 않는다. '
+                    '선택 설명 질문이 미완료라는 이유만으로 실제 오류라고 판정하지 않는다. '
+                    '표 헤더·단위·열 의미를 확인하지 못하면 원문 오류로 단정하지 않고 기준 불명확으로 남긴다.',
+                'required_research_topics':run.request.required_research_topics,
+                'required_verification_items':run.request.required_verification_items}
         review = await team.review('E', 'guard_report' if final else 'guard_collection', data)
         result.details['guard_llm'] = review
         if data['source_text_truncated']:

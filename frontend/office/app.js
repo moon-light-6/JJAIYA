@@ -10,6 +10,8 @@ const statusNames = {planning:'조사 계획을 준비하고 있습니다',await
   needs_revision:'보완 요청을 받아 재작업을 기다립니다',completed:'최종 승인이 완료되었습니다',guard_failed:'Agent Guard 보완 후에도 오류가 남아 중단되었습니다',budget_exhausted:'실행 한도에 도달하여 중단되었습니다',failed:'오류로 실행이 중단되었습니다'};
 const phaseNames = {initial:'조사 계획 회의',planning:'조사 계획 회의',intermediate:'조사 결과 중간 회의',intermediate_followup:'추가 조사 공유 회의',human_question_reply:'사람 총괄 질의 응답'};
 const number = value => Number(value || 0).toLocaleString('ko-KR');
+const issueCategory = issue => ({actual_error:'실제 오류',missing_data:'자료 부족',unsupported:'기능 미지원',
+  unclear_basis:'기준 불명확',review_required:'해석 검토 필요'}[issue.category] || (issue.severity === 'blocking' ? '진행 차단' : '주의'));
 const modeName = mode => mode === 'live' ? '실제 실행' : '모의 실행';
 const scopeName = scope => scope === 'separate' ? '별도재무제표' : '연결재무제표';
 const modelName = key => ({large:'GPT · 상위 모델',small:'GPT · 경량 모델',gpt6:'GPT',
@@ -77,7 +79,7 @@ function showPlan(run) {
 function showVerification(run) {
   const issues = run.verification?.issues || [], usage = run.usage || {};
   const lines = [run.verification ? (issues.length ? '검토가 필요한 사항이 ' + number(issues.length) + '건 있습니다.' : '기록된 검증 지적 사항이 없습니다. 전체 정확도를 보장한다는 의미는 아닙니다.') : '아직 검증 결과가 없습니다.'];
-  for (const issue of issues) lines.push('• ' + (issue.severity === 'blocking' ? '진행 차단' : '주의') +
+  for (const issue of issues) lines.push('• ' + issueCategory(issue) + (issue.severity === 'blocking' ? ' · 진행 차단' : ' · 경고') +
     (issue.target_key ? ' · ' + targetName(run,issue.target_key) : '') + ': ' + issue.detail + (issue.retryable ? ' (추가 조사 가능)' : ''));
   if (run.verification?.details?.note) lines.push(run.verification.details.note);
   lines.push('', '모델 호출 ' + number(usage.calls) + '회 · 입력 ' + number(usage.input_tokens) + '토큰 · 출력 ' + number(usage.output_tokens) + '토큰',
@@ -130,7 +132,10 @@ function showGuard(run) {
     if (g.stage === 'plan') paragraph(card, '계획 단계에서는 조사 범위와 업무 명령을 검사합니다. 실제 자료 수집과 재무 수치 검증은 사람의 계획 승인 후 진행합니다.');
     paragraph(card, ((g.mode || run.request.mode) === 'mock' ? '모의 의미 검토: ' : 'LLM 검토: ') +
       (g.llm.executed ? (g.llm.passed ? '통과' : '실패') : (g.llm.enabled ? '선행 검사 실패로 실행하지 않음' : '추가 의미 검토 꺼짐')));
-    for (const issue of [...(g.python.issues || []),...(g.llm.review?.issues || [])]) paragraph(card, '• ' + issue.detail);
+    const allIssues = [...(g.python.issues || []),...(g.llm.review?.issues || [])];
+    const limitations = allIssues.filter(i => ['missing_data','unsupported','unclear_basis','review_required'].includes(i.category));
+    if (g.passed && limitations.length) paragraph(card, '진행 가능한 상태입니다. 검증 불가·한계 항목까지 검증되었다는 의미는 아닙니다.');
+    for (const issue of allIssues) paragraph(card, '• [' + issueCategory(issue) + '] ' + issue.detail);
     if (g.llm.review?.speech) paragraph(card, '검토 의견: ' + g.llm.review.speech);
     paragraph(card, '산출물 식별 해시: ' + g.artifact_sha256.slice(0,16));
     const details = document.createElement('details');

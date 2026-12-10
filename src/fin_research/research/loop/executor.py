@@ -44,11 +44,12 @@ class ResearchToolExecutor:
 
         if self.account_tool is None:
             self.account_tool = FinancialAccountTool(PostgresReadOnlyStore(max_rows=1000))
-        facts = self.account_tool.lookup(self.context, route.lookup_metrics,
-                                         include_prior_equity=route.include_prior_equity)
+        options={'include_prior_equity':route.include_prior_equity}
+        if route.prior_metrics:options['include_prior_metrics']=route.prior_metrics
+        facts = self.account_tool.lookup(self.context, route.lookup_metrics,**options)
         for fact in facts:
             allowed_years = [self.context.year]
-            if route.include_prior_equity and fact.metric == "total_equity":
+            if (route.include_prior_equity and fact.metric == "total_equity") or fact.metric in route.prior_metrics:
                 allowed_years.append(self.context.year - 1)
             if fact.context.year not in allowed_years or fact.context != self.context.model_copy(update={"year": fact.context.year}):
                 raise FinancialDataError("조회 숫자의 회사·기간·기준·공시가 다릅니다.", "context_mismatch")
@@ -62,7 +63,7 @@ class ResearchToolExecutor:
             raise FinancialDataError("요청한 지표의 자료가 없습니다.")
         return facts
 
-    def calculate(self, names, facts):
+    def calculate(self, names, facts, changes=()):
         """코드에 정의된 재무비율만 계산하고 입력 출처를 유지한다."""
         from fin_research.tools.calc_tool import calculate_ratio
         from fin_research.tools.financial_models import FinancialDataError
@@ -76,6 +77,23 @@ class ResearchToolExecutor:
                     raise
                 self.calculation_limitations.append(f"{name}: {exc}")
                 self.calculation_stop_reason = "invalid_denominator" if isinstance(exc, UndefinedRatioError) else "missing_data"
+        from fin_research.tools.financial_expression import calculate_period_change
+        from fin_research.tools.financial_models import CalculationResult
+        for change in changes:
+            selected=[]
+            for year in (self.context.year,self.context.year-1):
+                found=[f for f in facts if f.metric==change.metric and f.context==self.context.model_copy(update={'year':year})]
+                if len(found)!=1:break
+                selected.append(found[0])
+            if len(selected)!=2:
+                self.calculation_limitations.append(f'{change.metric}: 당기·전기 입력이 부족합니다.')
+                self.calculation_stop_reason='missing_data';continue
+            try:value=calculate_period_change(selected[0].value,selected[1].value,change.operation)
+            except ValueError as exc:
+                self.calculation_limitations.append(str(exc));self.calculation_stop_reason='invalid_denominator';continue
+            results.append(CalculationResult(metric=change.operation+':'+change.metric,value=value,
+                unit='원' if change.operation=='difference' else '%',context=self.context,
+                source_ids=[f.id for f in selected],inputs={str(f.context.year):f.value for f in selected}))
         return results
 
     def research_documents(self, question):

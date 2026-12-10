@@ -162,7 +162,7 @@ def label_source(value: Any, source: str) -> Any:
 
 def verification_output(result: dict, resolved: ResolvedRequest, source: str) -> dict:
     out = label_source(to_plain({k: result.get(k) for k in (
-        "company", "corp_code", "fiscal_year", "rcept_no", "claims", "verdicts", "summary", "errors")}), source)
+        "company", "corp_code", "fiscal_year", "rcept_no", "claims", "verdicts", "summary", "errors",'warnings','coverage') }), source)
     out["statement_scope"] = resolved.target.statement_scope
     out["structured_source"] = source
     if resolved.target.statement_scope == "separate":
@@ -204,6 +204,8 @@ def quality_issues(state: dict, verification: dict | None) -> list[dict]:
         return issues
     if verification.get("errors"):
         add("verification_errors", verification["errors"])
+    if verification.get('warnings'):
+        add('verification_scope_partial',verification['warnings'])
     claims, verdicts = verification.get("claims") or [], verification.get("verdicts") or []
     if not verdicts:
         add("no_verdicts", "주장별 판정 결과가 없음")

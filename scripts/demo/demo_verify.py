@@ -54,12 +54,14 @@ def print_result(result: dict) -> None:
     print("\n요약: " + ", ".join(f"{LABEL[k]} {summary.get(k, 0)}" for k in LABEL) + f"  (총 {summary.get('total', 0)}개)")
     for error in result.get("errors", []):
         print(f"⚠ {error}")
+    for warning in result.get('warnings',[]):
+        print(f'검증 범위 안내: {warning}')
 
 
 def to_json(result: dict) -> dict:
     """React 팀에 넘길 형태: Pydantic 모델을 dict로."""
     return {
-        **{k: result.get(k) for k in ("company", "corp_code", "fiscal_year", "rcept_no", "summary", "errors")},
+        **{k: result.get(k) for k in ("company", "corp_code", "fiscal_year", "rcept_no", "summary", "errors",'warnings','coverage')},
         "claims": [c.model_dump() for c in result.get("claims", [])],
         "verdicts": [v.model_dump() for v in result.get("verdicts", [])],
         # Qwen과 GPT의 결과 파일을 구분할 수 있도록 실제 선택한 모델을 남긴다.

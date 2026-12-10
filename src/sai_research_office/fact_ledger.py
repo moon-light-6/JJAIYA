@@ -8,9 +8,31 @@ from fin_research.tools.financial_catalog import CATALOG
 from fin_research.tools.financial_models import FinancialContext
 from fin_research.verify.state import Claim
 from fin_research.verify.nodes.verify_claim import judge, DB_ERRORS
+from fin_research.verify.accounts import find_alias,normalize_name
+from fin_research.tools.calc_tool import RATIO_INPUTS
 from .models import Issue
 
 RATIO_LABELS={'roe':'ROE','debt_ratio':'부채비율','current_ratio':'유동비율','operating_margin':'영업이익률'}
+
+
+def required_source_metrics(metric, year):
+    """계산 종류에 맞는 기본 계정·사업연도 근거를 요구한다."""
+    if metric.startswith(('difference:','growth_rate:')):
+        base=metric.split(':',1)[1]
+        return {(base,year),(base,year-1)}
+    if metric in RATIO_INPUTS:
+        return {(m,y) for m in RATIO_INPUTS[metric] for y in
+                ([year-1,year] if metric=='roe' and m=='total_equity' else [year])}
+    return {(metric,year)}
+
+
+def source_supports_metric(evidence,metric,year):
+    """출처 ID가 존재하는 것뿐 아니라 실제 인용 계정과 기간도 맞는지 검사한다."""
+    match=re.fullmatch(r'(\d{4})년 (.+): (-?[\d.,]+)원',evidence.get('text',''))
+    if not match or int(match[1])!=year:return False
+    if evidence.get('source_file')!='fin.dart_financial_accounts':return False
+    source_alias=find_alias(match[2]);wanted=find_alias(metric_label(metric))
+    return source_alias.key==wanted.key if source_alias and wanted else normalize_name(match[2])==normalize_name(metric_label(metric))
 
 
 def metric_label(metric, account_name=''):
@@ -32,13 +54,22 @@ def build_fact_ledger(run, target, store):
             for number in question.get('numbers',[]):
                 label=metric_label(number['metric'],number.get('account_name',''))
                 common={'target_key':target.key,'subtopic_ids':[finding['subtopic_id']],'subject':label}
+                try:
+                    numeric=Decimal(str(number['value']))
+                    if not numeric.is_finite():raise InvalidOperation()
+                except (InvalidOperation,ValueError):
+                    issues.append(Issue(code='fact_invalid_value',detail=f'{label}: 유한한 숫자가 아닙니다.',**common));continue
                 context=FinancialContext.model_validate(number['context'])
                 if context!=expected:
                     issues.append(Issue(code='fact_context_mismatch',detail=f'{label}: 기업·기간·기준·공시가 다릅니다.',**common));continue
                 ids=list(dict.fromkeys(number.get('source_ids',[])))
                 if not ids or any(i not in evidence for i in ids):
                     issues.append(Issue(code='fact_source_missing',detail=f'{label}: 실제 장부의 출처가 없습니다.',**common));continue
+                if not all(any(source_supports_metric(evidence[i],metric,year) for i in ids)
+                           for metric,year in required_source_metrics(number['metric'],context.year)):
+                    issues.append(Issue(code='fact_source_mismatch',detail=f'{label}: 인용한 계정·기간이 계산 입력과 다릅니다.',**common));continue
                 raw=Claim(id='structured',item=label,text=label,value=float(number['value']),unit=number['unit'],
+                          statement_type=number.get('statement_type') or 'unknown',value_role='amount',
                           year=context.year,scope=context.scope)
                 try:
                     verdict=judge(raw,store,target.corp_code,target.fiscal_year,target.rcept_no)

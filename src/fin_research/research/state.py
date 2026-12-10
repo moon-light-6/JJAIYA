@@ -66,6 +66,8 @@ class SubTopic(BaseModel):
     fixed_questions: bool = False
     db_items: list[str] = Field(default_factory=list)
     db_ratios: list[str] = Field(default_factory=list)
+    account_items: list[str] = Field(default_factory=list)
+    changes: list[dict] = Field(default_factory=list)
 
 
 class Brief(BaseModel):

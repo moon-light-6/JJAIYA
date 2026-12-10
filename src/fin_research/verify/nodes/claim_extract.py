@@ -235,7 +235,7 @@ def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
     kept: list[ClaimDraft] = []
     for draft in drafts:
         won = to_won(draft.value, draft.unit)
-        key = (_compact(draft.item), draft.value_kind, round(won, 2) if won is not None else draft.text,
+        key = (_compact(draft.item),draft.base_item,draft.operation, draft.value_kind, round(won, 2) if won is not None else draft.text,
                draft.year, draft.scope, draft.period)
         if key not in seen:
             seen.add(key)
@@ -243,7 +243,7 @@ def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
     return kept
 
 
-def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int) -> tuple[list[ClaimDraft], list[str]]:
+def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int, coverage=None) -> tuple[list[ClaimDraft], list[str]]:
     """ground → fill → dedupe → 개수 제한. (남은 주장, 안내 메시지)."""
     by_page = dict(pages)
     grounded = [g for g in (ground_claim(d, by_page) for d in drafts) if g is not None]
@@ -251,6 +251,10 @@ def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int) ->
     if len(grounded) < len(drafts):
         notes.append(f"claim_extract: 원문에서 찾지 못한 주장 {len(drafts) - len(grounded)}개를 제외했습니다.")
     unique = dedupe([classify_change(fill_value(d)) for d in grounded])
+    if coverage is not None:
+        coverage.update(extracted=len(drafts),grounded=len(grounded),unique=len(unique),
+                        selected=min(len(unique),max_claims),omitted=max(0,len(unique)-max_claims),
+                        rejected_unquoted=len(drafts)-len(grounded))
     if len(unique) > max_claims:
         notes.append(f"claim_extract: 주장 {len(unique)}개 중 앞의 {max_claims}개만 검증합니다.")
         unique = unique[:max_claims]
@@ -276,7 +280,7 @@ def resolve_company(name: str | None) -> tuple[dict | None, str | None]:
 
 def _stop(errors: list[str], **update) -> Command:
     """검증할 주장이 없으면 aggregate로 가서 빈 요약이라도 만든다."""
-    return Command(update={"claims": [], "errors": errors, "step": "claim_extract", **update}, goto="aggregate")
+    return Command(update={"claims": [], "errors": errors,'warnings':[],'coverage':{'selected':0}, "step": "claim_extract", **update}, goto="aggregate")
 
 
 async def _extract_batches(llm, system: str, company: str, batches: list[str], concurrency: int):
@@ -334,7 +338,8 @@ async def claim_extract_node(
         else:
             raise result  # 예상하지 못한 오류(네트워크 등)는 숨기지 않는다
 
-    kept, notes = postprocess(drafts, pages, settings["max_claims"])
+    coverage={}
+    kept, notes = postprocess(drafts, pages, settings["max_claims"],coverage)
     claims = number_claims(kept)
     sends = [
         Send("verify_claim", ClaimVerifyInput(claim=claim, corp_code=target["corp_code"],
@@ -342,6 +347,6 @@ async def claim_extract_node(
         for claim in claims
     ]
     return Command(
-        update={"claims": claims, "errors": errors + notes, "step": "claim_extract", **target},
+        update={"claims": claims, "errors": errors,'warnings':notes,'coverage':coverage, "step": "claim_extract", **target},
         goto=sends or "aggregate",
     )

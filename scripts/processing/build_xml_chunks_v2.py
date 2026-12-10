@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'src'))
 
 # from langchain_core.documents import Document # Document 사용하지 않음 
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -79,7 +81,11 @@ def build_xml_chunks(
                 f"{index}번째 XML 문서의 텍스트가 비어 있습니다."
             )
 
-        if record["document_type"] == "xml_financial_statement":
+        from fin_research.ingestion.xml_layout import split_layout_text,TABLE_START
+        if TABLE_START in text:
+            context=f"[검색 문맥 | {record['section']} | {record['title']}]"
+            pieces=split_layout_text(normalize_search_text(text),context,chunk_size,chunk_overlap,splitter)
+        elif record["document_type"] == "xml_financial_statement":
             # 재무제표는 머리말을 반복하고 행 단위로 분할한다.
             header = build_statement_header(record)
             pieces = split_statement_rows(
@@ -100,7 +106,7 @@ def build_xml_chunks(
         metadata = {
             key: value
             for key, value in record.items()
-            if key != "text"
+            if key not in ('text','table_structure_json')
         }
         page_id = str(record["page_id"])
 

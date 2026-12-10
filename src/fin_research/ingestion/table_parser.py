@@ -58,12 +58,17 @@ def extract_table_rows(table: ElementTree.Element) -> dict[str, Any]:
     logical_column_count = 0
     layout_errors: list[str] = []
 
-    for row_index, row in enumerate(table.iter("TR")):
+    def own_rows(node):
+        """중첩 표의 행을 부모 표의 행으로 섞지 않는다."""
+        for child in node:
+            if child.tag=='TR':yield child
+            elif child.tag not in ('TABLE','TD','TH','TU','TE'):yield from own_rows(child)
+    for row_index, row in enumerate(own_rows(table)):
         cells: list[dict[str, Any]] = []
         column = 0
         new_rowspans: dict[int, int] = {}
         for source_column_index, cell in enumerate(row):
-            if cell.tag not in {"TD", "TH", "TU"}:
+            if cell.tag not in {"TD", "TH", "TU",'TE'}:
                 continue
             while any(
                 occupied_column in active_rowspans
@@ -82,6 +87,7 @@ def extract_table_rows(table: ElementTree.Element) -> dict[str, Any]:
                     "rowspan": rowspan,
                     "colspan": colspan,
                     "attributes": dict(cell.attrib),
+                    'has_nested_table':any(True for _ in cell.iter('TABLE')),
                 }
             )
             if rowspan > 1:

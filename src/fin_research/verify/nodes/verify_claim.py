@@ -31,8 +31,9 @@ from fin_research.verify.accounts import (
     AmbiguousAccountError,
 )
 from fin_research.tools.financial_expression import resolve_expression, calculate_period_change
-from fin_research.verify.numbers import PERCENT, compare, normalize_unit, to_won
+from fin_research.verify.numbers import PERCENT, UNIT_SCALE, compare, normalize_unit, to_won
 from fin_research.verify.state import Claim, ClaimVerifyInput, Verdict, VerifyEvidence
+from fin_research.verify.measurement_basis import result_loss,lookup_for_claim,comparable_amount,statement_basis
 
 DB_SOURCE = "fin.dart_financial_accounts"
 
@@ -108,7 +109,7 @@ def signed_value(claim: Claim) -> float | None:
     value = claim.value
     if value is None:
         return None
-    is_loss = "손실" in claim.item and not _LOSS_IN_PARENS.search(claim.item)
+    is_loss = result_loss(claim)
     return -value if is_loss and value > 0 else value
 
 
@@ -143,7 +144,7 @@ def _verdict(claim: Claim, label: str, explanation: str, notes: list[str], **fie
 
 # ─────────────────────────── 판정 (DB 조회는 store로) ───────────────────────────
 
-def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
+def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
           rcept_no: str | None = None) -> Verdict:
     """주장 하나 → Verdict. DB 장애(DB_ERRORS)는 호출하는 쪽이 처리한다."""
     notes: list[str] = []
@@ -155,6 +156,8 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
     expression=resolve_expression(claim.item,claim.operation,claim.base_item,claim.value_kind)
     target = resolve_target(expression.item)
     dynamic=target is None
+    if dynamic and normalize_unit(claim.unit) not in UNIT_SCALE and expression.operation!='growth_rate':
+        return _verdict(claim,'unverifiable',f"'{claim.item}'은(는) 원화 DB 계정 검증 지원 항목이 아닙니다",notes)
     if dynamic:
         target=Target(False,expression.item,(expression.item,))
     # ③ 연도 → 당기/전기
@@ -174,21 +177,35 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
     values: list[AccountValue] = []
     for part in target.parts:
         try:
-            found = store.lookup(corp_code, fiscal_year, part, scope, period)
+            found = (store.lookup(corp_code,fiscal_year,part,scope,period) if target.is_ratio else
+                     lookup_for_claim(store,claim,corp_code,fiscal_year,part,scope,period))
         except AmbiguousAccountError:
             return _verdict(claim,'unverifiable','계정 후보가 여러 개여서 기준을 확정하지 못했습니다',notes,reason_code='unclear_basis')
         if found is None:
+            if statement_basis(claim)!='unknown':
+                return _verdict(claim,'unverifiable','원문 표 종류에 맞는 기준값이 없어 다른 표의 동명 계정과 비교하지 않습니다',notes,reason_code='unclear_basis')
             explanation=(f"'{claim.item}'은(는) 검증 지원 항목이 아닙니다. 동일한 DB 계정도 찾지 못했습니다" if dynamic
                          else f"이 기업 재무제표에 '{part}' 항목이 없습니다")
             return _verdict(claim, "unverifiable", explanation, notes,reason_code='unsupported' if dynamic else 'missing_data')
         values.append(found)
+    normalized=[v.amount if target.is_ratio else comparable_amount(claim,v) for v in values]
+    if any(v is None for v in normalized):
+        return _verdict(claim,'unverifiable','금액 자체와 현금흐름 조정의 부호 기준을 확정하지 못했습니다',notes,reason_code='unclear_basis')
+    values=[v._replace(amount=amount) for v,amount in zip(values,normalized)]
     if expression.operation != 'level':
+        if (expression.operation=='growth_rate' and normalize_unit(claim.unit)!=PERCENT) or (
+                expression.operation=='difference' and normalize_unit(claim.unit) not in UNIT_SCALE):
+            return _verdict(claim,'unverifiable','계산 종류와 주장 단위가 다릅니다.',notes,reason_code='unclear_basis')
         if target.is_ratio or period != 'current':
             return _verdict(claim, 'unverifiable', '비율 증감 또는 전기 증감액에는 추가 비교 자료가 필요합니다', notes,reason_code='missing_data')
-        previous = store.lookup(corp_code, fiscal_year, target.parts[0], scope, 'prior')
+        previous = lookup_for_claim(store,claim,corp_code,fiscal_year,target.parts[0],scope,'prior')
         if previous is None:
             return _verdict(claim, 'unverifiable', '증감액 비교에 필요한 전기 값이 없습니다', notes,reason_code='missing_data')
-        if (previous.rcept_no, previous.fs_div) != (values[0].rcept_no, values[0].fs_div):
+        prior_amount=comparable_amount(claim,previous)
+        if prior_amount is None:
+            return _verdict(claim,'unverifiable','전기 값의 부호 기준을 확정하지 못했습니다',notes,reason_code='unclear_basis')
+        previous=previous._replace(amount=prior_amount)
+        if (previous.rcept_no, previous.fs_div,previous.sj_div) != (values[0].rcept_no, values[0].fs_div,values[0].sj_div):
             return _verdict(claim, 'unverifiable', '증감액 구성 값의 공시·기준이 다릅니다', notes,reason_code='unclear_basis')
         try:
             db_value=float(calculate_period_change(values[0].amount,previous.amount,expression.operation))
@@ -204,18 +221,18 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         # 계산 도구와 동일하게 전체 순이익 / 기초·기말 전체자본의 평균을 사용한다.
         # 전기 ROE에는 전전기말 자본이 필요하다. 현재 공시의 기말 잔액으로 대체하지 않는다.
         if period != 'current':
-            return _verdict(claim, 'unverifiable', '전기 ROE 검증에는 전전기말 자본총계가 추가로 필요합니다', notes)
+            return _verdict(claim, 'unverifiable', '전기 ROE 검증에는 전전기말 자본총계가 추가로 필요합니다', notes,reason_code='missing_data')
         opening = store.lookup(corp_code, fiscal_year, '자본총계', scope, 'prior')
         if opening is None:
-            return _verdict(claim, 'unverifiable', 'ROE 검증에 필요한 기초 자본총계가 없습니다', notes)
+            return _verdict(claim, 'unverifiable', 'ROE 검증에 필요한 기초 자본총계가 없습니다', notes,reason_code='missing_data')
         if any(v.rcept_no != values[0].rcept_no or v.fs_div != values[0].fs_div for v in [*values, opening]):
-            return _verdict(claim, 'unverifiable', 'ROE 구성 값의 공시·연결/별도 기준이 다릅니다', notes)
+            return _verdict(claim, 'unverifiable', 'ROE 구성 값의 공시·연결/별도 기준이 다릅니다', notes,reason_code='unclear_basis')
         from fin_research.tools.ratios import return_on_equity, UndefinedRatioError
         try:
             db_value = float(return_on_equity(Decimal(str(values[0].amount)),
                 Decimal(str(opening.amount)), Decimal(str(values[1].amount))))
         except UndefinedRatioError:
-            return _verdict(claim, 'unverifiable', 'ROE의 평균 자본총계가 0 이하입니다', notes)
+            return _verdict(claim, 'unverifiable', 'ROE의 평균 자본총계가 0 이하입니다', notes,reason_code='unclear_basis')
         unit, account_id, account_nm = '%', 'ratio:roe', target.label
         notes.append('ROE = 당기순이익 / ((기초 자본총계 + 기말 자본총계) / 2) × 100')
     elif target.is_ratio:
@@ -238,6 +255,11 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         unit_text = f"단위 '{claim.unit}'을(를) 해석할 수 없습니다" if claim.unit else "주장에 단위가 없습니다"
         return _verdict(claim, "unverifiable", unit_text, notes,
                         claim_value_won=to_won(value, unit), reason_code='unclear_basis', **common)
+    if result.label=='mismatch' and expression.operation=='difference':
+        from fin_research.verify.measurement_basis import rounded_operand_difference
+        if rounded_operand_difference(claim,values[0].amount,previous.amount,value):
+            return _verdict(claim,'unverifiable','원문에 명시된 반올림 당기·전기 값의 차이와는 같지만 정밀 계산값과 다릅니다. 계산 기준 확인이 필요합니다.',
+                notes,reason_code='unclear_basis',claim_value_won=result.claim_won,**common)
     # ⑦ 일치 / 불일치
     db_text = format_value(db_value, target.is_ratio)
     claim_text = format_value(result.claim_won, target.is_ratio)
@@ -255,6 +277,14 @@ def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         explanation = f"DB {db_text}과 다름 (주장 {claim_text}, {diff})"
     return _verdict(claim, result.label, explanation, notes, claim_value_won=result.claim_won,
                     diff_ratio=result.diff_ratio, **common)
+
+
+def judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int, rcept_no: str | None = None):
+    """당기·전기 어느 조회에서든 계정이 모호하면 잘못된 숫자로 비교하지 않는다."""
+    try:
+        return _judge(claim,store,corp_code,fiscal_year,rcept_no)
+    except AmbiguousAccountError:
+        return _verdict(claim,'unverifiable','계정 후보가 여러 개여서 기준을 확정하지 못했습니다',[],reason_code='unclear_basis')
 
 
 # ─────────────────────────── 노드 ───────────────────────────
