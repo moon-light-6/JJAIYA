@@ -26,7 +26,10 @@ PYTHON_OWNED_CODES = frozenset({
     'invalid_stage_output', 'invalid_evidence_reference', 'unknown_evidence', 'context_mismatch',
     'fact_mismatch', 'fact_context_mismatch', 'fact_invalid_value', 'fact_missing_data',
     'fact_source_missing', 'fact_source_mismatch',
-    'number_not_in_source', 'number_citation_missing'})
+    'number_not_in_source', 'number_citation_missing',
+    # 사실 카드 경로 (fact_checks.py, facts.py)
+    'bare_number', 'unknown_fact', 'direction_mismatch', 'sign_wording',
+    'quote_not_in_source', 'unit_unknown', 'unit_mismatch', 'quote_evidence_missing', 'quote_undeclared'})
 
 
 def python_owned(code: str) -> bool:

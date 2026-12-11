@@ -270,9 +270,13 @@ class LiveBackend(MockBackend):
                                       scope=target.scope,rcept_no=target.rcept_no)
             evidences = run.evidences.get(target.key, [])
             run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(evidences,context)]
-            paragraphs = (draft_paragraphs(run.drafts.get(target.key, '')) if final
-                          else collection_paragraphs(run.findings.get(target.key, [])))
-            detail, issues = verify_paragraphs(paragraphs, evidences, ledger, target.key)
+            if run.request.number_mode == 'cards':
+                from .fact_checks import card_checks
+                detail, issues = card_checks(run, target.key, ledger, final=final)
+            else:
+                paragraphs = (draft_paragraphs(run.drafts.get(target.key, '')) if final
+                              else collection_paragraphs(run.findings.get(target.key, [])))
+                detail, issues = verify_paragraphs(paragraphs, evidences, ledger, target.key)
             detail['fact_ledger']=ledger
             detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
@@ -298,6 +302,8 @@ class LiveBackend(MockBackend):
         from fin_research.research.nodes.writer import writer_node
         from fin_research.research.state import Brief, Finding
         from .number_provenance import drop_flagged_sentences, reader_limitations, report_corrections, report_review_notes
+        if run.request.number_mode == 'cards':
+            return await self._write_cards(run)
         reports = {}
         for target in run.request.targets:
             findings = [Finding.model_validate(f) for f in run.findings.get(target.key, [])]
@@ -317,6 +323,31 @@ class LiveBackend(MockBackend):
                           message=f'출처에 없는 숫자가 든 문장 {len(removed)}개를 보고서에서 지웠습니다.')
             reports[target.key] = report
         return reports
+
+    async def _write_cards(self, run: OfficeRun) -> dict[str, str]:
+        """사실 카드 경로: F가 카드 번호로 쓴 초안. 숫자·근거 표시는 assemble 때 코드가 한다."""
+        from langchain_core.messages import HumanMessage, SystemMessage
+        from fin_research.llm.client import message_text
+        from fin_research.llm.router import get_llm_for_role
+        from .card_report import retry_notes, write_draft
+        from .facts import Fact, FactBook
+        llm = get_llm_for_role('writer', budget=self.budget)
+
+        async def ask(system: str, user: str) -> str:
+            return message_text(await llm.ainvoke([SystemMessage(system), HumanMessage(user)]))
+        issues = run.verification.issues if run.verification else []
+        drafts = {}
+        for target in run.request.targets:
+            book = FactBook(target.key, [Fact.model_validate(f) for f in run.facts.get(target.key, [])])
+            draft, warnings = await write_draft(
+                ask, company=target.company, year=target.fiscal_year, topics=run.plans[target.key]['subtopics'],
+                statements=run.statements.get(target.key, []), book=book,
+                known={e['evidence_id'] for e in run.evidences.get(target.key, [])},
+                notes=retry_notes(issues, target.key))
+            for warning in warnings:
+                self.emit('tool_progress', target_key=target.key, message=f'F 작성: {warning}')
+            drafts[target.key] = draft
+        return drafts
 
 
 def make_backend(mode: str):

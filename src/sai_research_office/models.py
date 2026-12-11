@@ -46,6 +46,9 @@ class OfficeRequest(Contract):
     max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
+    number_mode: Literal['legacy', 'cards'] = Field('legacy', description=(
+        'legacy: 문장 속 숫자를 근거 원문과 대조. cards: 숫자를 사실 카드로만 쓰고 문장의 카드 밖 숫자를 검사 '
+        '(docs/office_redesign_draft.md 10장). 실제 실행 검증 전까지 legacy가 기본'))
     meeting_followups: int = Field(default=4, ge=0, le=12)
     required_verification_items: list[str] = Field(default_factory=list,
         description='반드시 검증되어야 하는 항목명. 자료 부족·미지원이어도 이 항목은 최종 진행을 차단한다')
@@ -130,6 +133,11 @@ class OfficeRun(Contract):
     findings: dict[str, list[dict]] = Field(default_factory=dict)
     evidences: dict[str, list[dict]] = Field(default_factory=dict)
     fact_ledger: dict[str, list[dict]] = Field(default_factory=dict)
+    # number_mode='cards'에서만 쓴다: 기업별 사실 카드, D 설명 문장, D 인용 검사 이슈, 질문별 답 상태
+    facts: dict[str, list[dict]] = Field(default_factory=dict)
+    statements: dict[str, list[dict]] = Field(default_factory=dict)
+    quote_issues: dict[str, list[dict]] = Field(default_factory=dict)
+    answer_gaps: dict[str, list[dict]] = Field(default_factory=dict)   # 질문별 {subtopic_id, question, status, missing}
     note_facts: dict[str, list[dict]] = Field(default_factory=dict)
     verification: Verification | None = None
     verification_history: list[dict] = Field(default_factory=list)
