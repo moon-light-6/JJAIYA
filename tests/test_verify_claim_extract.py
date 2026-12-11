@@ -90,10 +90,10 @@ class TestTruncatedResponse(unittest.TestCase):
         self.assertEqual([c.text for c in result.claims], [f"항목{n}: {n}원" for n in range(60)])
         self.assertGreater(len(calls), 1)
 
-    def test_short_batch_reports_the_error(self):
-        result, calls = self.extract(lines=5, limit=0)
+    def test_splitting_stops_and_reports_the_error(self):
+        result, calls = self.extract(lines=60, limit=0)
         self.assertIsInstance(result, claim_extract.OutputParseError)
-        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(calls), claim_extract.MAX_SPLIT_DEPTH + 1)
 
     def test_second_half_keeps_the_page_mark(self):
         halves = claim_extract.split_batch("\n".join(["[p.3]", *(f"줄{n}" for n in range(20))]))
@@ -268,17 +268,18 @@ class TestClaimExtractNode(unittest.TestCase):
         self.assertEqual(out.update["errors"], [])
 
     def test_one_bad_batch_keeps_others(self):
-        # 쪽마다 한 묶음 → LLM 3번. 두 번째 묶음만 JSON 실패(재시도까지 3회 실패)
+        # 40자 묶음: [p.1 두 줄] [p.2 첫 줄] [p.2 둘째 줄] [p.3] → 4묶음, 2~4번째는 한 줄이라 더 나눌 수 없다.
+        # 세 번째 묶음만 JSON 실패(재시도까지 3회 실패) → 그 묶음만 오류로 남고 나머지 결과는 살린다
         good = self.extraction({"text": "NAVER 2025년 재무 분석 보고서", "item": "x", "page": 1})
         bad = "JSON이 아닙니다"
         last = self.extraction({"text": "부채비율은 41.9%이다.", "item": "부채비율", "value": 41.9, "unit": "%", "page": 3})
-        responses = [good, bad, bad, bad, last]
+        responses = [good, good, bad, bad, bad, last]
 
         # 동시 실행이라 응답 순서를 정하려고 묶음 하나씩 차례로 보낸다
-        out = self.run_node(self.factory(*responses), settings={"batch_max_chars": 10, "max_concurrent_extract": 1})
+        out = self.run_node(self.factory(*responses), settings={"batch_max_chars": 40, "max_concurrent_extract": 1})
         self.assertEqual([c.item for c in out.update["claims"]], ["x", "부채비율"])
         self.assertEqual(len(out.update["errors"]), 1)
-        self.assertIn("2번째 묶음", out.update["errors"][0])
+        self.assertIn("3번째 묶음", out.update["errors"][0])
 
     def test_no_claims_goes_to_aggregate(self):
         out = self.run_node(self.factory(self.extraction()))
@@ -358,3 +359,55 @@ def test_amount_in_billions_is_not_replaced_by_another_amount():
     kept, _ = postprocess([draft(cost, item="영업비용", value=8758.5, unit="십억원", page=1, period="prior")],
                           [(1, cost)], max_claims=10)
     assert kept[0].value == 8758.5
+
+
+def test_long_page_is_split_by_lines_with_same_page_mark():
+    from fin_research.verify.nodes.claim_extract import batch_pages
+    text = "\n".join(f"항목{i}: {i},000원" for i in range(10))
+    batches = batch_pages([(2, text)], max_chars=40)
+    assert len(batches) > 1
+    assert all(b.startswith("[p.2]\n") for b in batches)
+    # 줄을 잃거나 중복하지 않는다
+    lines = [line for b in batches for line in b.splitlines() if not line.startswith("[p.")]
+    assert lines == text.splitlines()
+
+
+def test_split_batch_keeps_page_marks_for_each_half():
+    from fin_research.verify.nodes.claim_extract import split_batch
+    first, second = split_batch("[p.1]\n가\n나\n\n[p.2]\n다\n라")
+    assert first == "[p.1]\n가\n나"
+    assert second == "[p.2]\n다\n라"
+    first, second = split_batch("[p.3]\n가\n나\n다")
+    assert first == "[p.3]\n가" and second == "[p.3]\n나\n다"
+    assert split_batch("[p.1]\n한 줄") is None
+
+
+def test_truncated_batch_is_split_and_all_claims_are_kept():
+    """가짜 모델: 3줄 이상 묶음에는 잘린 JSON, 짧은 묶음에는 줄마다 주장 하나 (실제 API 없음)."""
+    import asyncio, json
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    from fin_research.verify.nodes.claim_extract import _extract_batches
+
+    class Fake(FakeListChatModel):
+        async def ainvoke(self, messages, *args, **kwargs):
+            from langchain_core.messages import AIMessage
+            body = next(m.content for m in messages if "보고서 내용:" in str(m.content)).split("보고서 내용:\n", 1)[-1]
+            lines = [l for l in body.splitlines() if l and not l.startswith("[p.")]
+            if len(lines) >= 3:
+                return AIMessage('{"claims": [{"text": "항목0", "item": "x",')  # 출력 한도에서 잘린 응답
+            return AIMessage(json.dumps({"claims": [{"text": l, "item": l.split(":")[0]} for l in lines]},
+                                        ensure_ascii=False))
+
+    batch = "[p.1]\n" + "\n".join(f"항목{i}: {i}원" for i in range(6))
+    [result] = asyncio.run(_extract_batches(Fake(responses=["-"]), "시스템", "기업", [batch], 1))
+    assert [c.item for c in result.claims] == [f"항목{i}" for i in range(6)]
+
+
+def test_unsplittable_failure_is_still_reported():
+    import asyncio
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+    from fin_research.llm.output_parser import OutputParseError
+    from fin_research.verify.nodes.claim_extract import _extract_batches
+    [result] = asyncio.run(_extract_batches(FakeListChatModel(responses=["JSON 아님"]), "시스템", "기업",
+                                            ["[p.1]\n한 줄뿐"], 1))
+    assert isinstance(result, OutputParseError)

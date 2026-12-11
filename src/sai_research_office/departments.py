@@ -165,8 +165,11 @@ async def verifying(backend, run, final):
                              {'drafts': run.drafts if final else {}, 'approved_plans': run.plans})
     result.issues.extend(audit_links(run))
     if run.request.agent_guard_enabled:
-        data = {**material(run), 'drafts': run.drafts if final else {},
-                'verification': None,  # 이번 결과를 numeric_verification으로 전달한다
+        base = material(run)
+        data = {**base, 'drafts': run.drafts if final else {},
+                # 이번 회차 판정은 numeric_verification뿐이다. 재시도 중이면 run.verification은 이전 회차 결과다.
+                'verification': None,
+                'previous_round_verification': base['verification'],
                 'numeric_verification': brief_verification(result),
                 **({'appended_after_review': '검증 지적 전체는 검토 후 보고서 끝의 "검증 결과와 한계" 절에 코드가 붙인다.'} if final else {}),
                 'non_searchable_issue_codes': sorted(NON_SEARCH_CODES),
@@ -182,7 +185,9 @@ async def verifying(backend, run, final):
                     '표 헤더·단위·열 의미를 확인하지 못하면 원문 오류로 단정하지 않고 기준 불명확으로 남긴다. '
                     'human_feedback의 이전 지적은 현재 자료에서 다시 확인하고, 이미 정정됐으면 issues에 넣지 않는다. '
                     '구성원 발언이나 부서 보고에만 있는 실수는 found_in=agent_statement로 표시한다. '
-                    '같은 실수가 findings·fact_ledger·drafts에도 있으면 found_in=artifact로 한다.',
+                    '같은 실수가 findings·fact_ledger·drafts에도 있으면 found_in=artifact로 한다.'
+                    ' numeric_verification만 이번 회차 결과다. previous_round_verification과 human_feedback의 '
+                    '보완 요청은 이전 회차 기록이므로 이번 결과에 없는 오류를 issues로 옮기지 않는다.',
                 'required_research_topics':run.request.required_research_topics,
                 'required_verification_items':run.request.required_verification_items}
         phase = 'guard_report' if final else 'guard_collection'

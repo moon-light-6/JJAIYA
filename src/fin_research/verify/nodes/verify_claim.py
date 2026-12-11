@@ -33,7 +33,7 @@ from fin_research.verify.accounts import (
 from fin_research.tools.financial_expression import resolve_expression, calculate_period_change
 from fin_research.verify.numbers import PERCENT, UNIT_SCALE, compare, normalize_unit, to_won
 from fin_research.verify.state import Claim, ClaimVerifyInput, Verdict, VerifyEvidence
-from fin_research.verify.measurement_basis import result_loss,lookup_for_claim,comparable_amount,statement_basis
+from fin_research.verify.measurement_basis import result_loss,lookup_for_claim,comparable_amount,statement_basis,stated_decrease
 
 DB_SOURCE = "fin.dart_financial_accounts"
 
@@ -211,7 +211,7 @@ def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
             db_value=float(calculate_period_change(values[0].amount,previous.amount,expression.operation))
         except ValueError as exc:
             return _verdict(claim,'unverifiable',str(exc),notes,reason_code='unclear_basis')
-        if expression.direction<0:
+        if expression.direction<0 or stated_decrease(claim,value):
             value=-abs(value)
         if expression.operation=='growth_rate':
             target=Target(True,target.label+' 증감률',target.parts)
@@ -260,6 +260,30 @@ def _judge(claim: Claim, store: AccountStore, corp_code: str, fiscal_year: int,
         if rounded_operand_difference(claim,values[0].amount,previous.amount,value):
             return _verdict(claim,'unverifiable','원문에 명시된 반올림 당기·전기 값의 차이와는 같지만 정밀 계산값과 다릅니다. 계산 기준 확인이 필요합니다.',
                 notes,reason_code='unclear_basis',claim_value_won=result.claim_won,**common)
+    if (result.label == 'mismatch' and claim.year is None and not target.is_ratio
+            and expression.operation == 'level' and len(values) == 1):
+        # 연도 없이 추측한 당기·전기 표시가 반대일 수 있다. 반대 기간 값과 맞으면 막지 않고 확인을 요청한다.
+        other = 'current' if period == 'prior' else 'prior'
+        try:
+            found = lookup_for_claim(store, claim, corp_code, fiscal_year, target.parts[0], scope, other)
+        except AmbiguousAccountError:
+            found = None
+        amount = comparable_amount(claim, found) if found is not None else None
+        if amount is not None and found.rcept_no == db_rcept:
+            swapped = compare(value, unit, amount)
+            if swapped is not None and swapped.label == 'match':
+                label = '당기' if other == 'current' else '전기'
+                return _verdict(claim, 'unverifiable',
+                    f"{label} DB 값({format_won(amount)})과 일치합니다. "
+                    "추출한 기간 표시(당기·전기)가 반대일 수 있어 확인이 필요합니다.",
+                    notes, reason_code='unclear_basis', claim_value_won=result.claim_won, **common)
+    if result.label == 'mismatch' and not target.is_ratio and expression.operation == 'level':
+        from fin_research.verify.measurement_basis import other_amount_matches
+        if other_amount_matches(claim, value, unit, db_value):
+            return _verdict(claim, 'unverifiable',
+                f"원문 문장에 DB 값({format_won(db_value)})과 같은 다른 금액이 있습니다. "
+                "추출한 숫자가 다른 기준(합계·차감 전 금액 등)일 수 있어 기준 확인이 필요합니다.",
+                notes, reason_code='unclear_basis', claim_value_won=result.claim_won, **common)
     # ⑦ 일치 / 불일치
     db_text = format_value(db_value, target.is_ratio)
     claim_text = format_value(result.claim_won, target.is_ratio)

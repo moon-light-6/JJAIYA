@@ -280,3 +280,92 @@ def test_revenue_change_is_compared_with_difference_not_prior_level():
     verdict=judge(claim('매출액',-2000,'억원',value_kind='change'),AccountStore(fetch=FakeFetch(rows)),CORP,YEAR,RCEPT)
     assert verdict.label=='match'
     assert verdict.db_value_won==-200000000000
+
+
+def _borrowing_store():
+    rows = [*ROWS, row("BS", "ifrs-full_LongtermBorrowings", "장기차입금", 300_000_000_000.0, 203_125_000_000.0, 50)]
+    return AccountStore(fetch=FakeFetch(rows))
+
+
+def test_mismatch_becomes_unclear_when_same_sentence_has_db_value():
+    """SK텔레콤 실행: '차감잔액 503,125'를 '장기차입금'으로 뽑았지만 같은 문장에 DB 값 300,000이 있다."""
+    text = ("총 장기차입금 차감잔액은 약 503,125백만원이며, 유동성 대체 차입금 203,125백만원을 "
+            "제외한 순장기차입금은 300,000백만원입니다.")
+    c = Claim(id="C1", text=text, item="장기차입금", value=503125, unit="백만원", year=2025,
+              scope="consolidated", period="current", page=3)
+    v = judge(c, _borrowing_store(), CORP, YEAR, RCEPT)
+    assert (v.label, v.reason_code) == ("unverifiable", "unclear_basis")
+    assert "DB 값(3,000억원)과 같은 다른 금액" in v.explanation
+
+
+def test_mismatch_stays_when_sentence_has_no_db_value():
+    c = Claim(id="C1", text="장기차입금은 503,125백만원입니다.", item="장기차입금", value=503125, unit="백만원",
+              year=2025, scope="consolidated", period="current", page=3)
+    assert judge(c, _borrowing_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_ratio_mismatch_is_not_relaxed_by_other_numbers():
+    # 부채비율 DB 값은 약 41.9%. 같은 문장의 41.9%가 있어도 비율은 이 예외를 쓰지 않는다
+    c = Claim(id="C1", text="부채비율은 60.0%로 전년 41.9%보다 높다.", item="부채비율", value=60.0, unit="%",
+              year=2025, scope="consolidated", period="current", page=3)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+OP_TEXT = "SK텔레콤의 2025년 연결 영업이익은 2.2조원으로, 전년 2.0조원보다 증가했습니다."
+
+
+def test_swapped_period_without_year_is_unclear_not_mismatch():
+    """gpt-6-luna 실행: 당기 값을 연도 없이 period=prior로 뽑아 전기 DB와 비교했다."""
+    c = Claim(id="C1", text=OP_TEXT, item="영업이익", value=2.2, unit="조원", year=None,
+              scope="consolidated", period="prior", page=2)
+    v = judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT)
+    assert (v.label, v.reason_code) == ("unverifiable", "unclear_basis")
+    assert "당기 DB 값" in v.explanation and "기간 표시" in v.explanation
+
+
+# 아래 두 경우는 문장에 다른 DB 값이 없어야 한다. 있으면 '같은 문장의 다른 금액' 예외가 먼저 경고로 낮춘다.
+ONE_NUMBER_TEXT = "SK텔레콤의 연결 영업이익은 {v}조원입니다."
+
+
+def test_explicit_year_mismatch_still_blocks():
+    c = Claim(id="C1", text=ONE_NUMBER_TEXT.format(v=2.2), item="영업이익", value=2.2, unit="조원", year=2024,
+              scope="consolidated", period="prior", page=2)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_swapped_period_that_matches_neither_still_blocks():
+    c = Claim(id="C1", text=ONE_NUMBER_TEXT.format(v=3.0), item="영업이익", value=3.0, unit="조원", year=None,
+              scope="consolidated", period="prior", page=2)
+    assert judge(c, AccountStore(fetch=FakeFetch()), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def _decrease_store():
+    # 매출 1,000억 → 953억: -4.7%
+    return AccountStore(fetch=FakeFetch([row('CIS', 'ifrs-full_Revenue', '매출액', 95_300_000_000, 100_000_000_000)]))
+
+
+def _growth_claim(text, value):
+    return Claim(id="C1", text=text, item="매출액", value=value, unit="%", year=2025, scope="consolidated",
+                 period="current", value_kind="change", operation="growth_rate", base_item="매출액", page=2)
+
+
+def test_positive_rate_followed_by_decrease_word_is_negated():
+    """gpt-6-luna 실행: '전년 대비 4.7% 감소'를 +4.7로 뽑았다."""
+    text = "2025년 연결 매출은 953억원으로 전년 대비 4.7% 감소했고, 영업이익은 41.1% 감소했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "match"
+
+
+def test_positive_rate_with_increase_word_still_mismatches():
+    text = "2025년 연결 매출은 전년 대비 4.7% 증가했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_decrease_word_elsewhere_in_sentence_does_not_flip_sign():
+    # '감소'가 다른 숫자 뒤에만 있으면 4.7은 뒤집지 않는다
+    text = "2025년 연결 매출은 전년 대비 4.7% 늘었고, 영업이익은 41.1% 감소했습니다."
+    assert judge(_growth_claim(text, 4.7), _decrease_store(), CORP, YEAR, RCEPT).label == "mismatch"
+
+
+def test_gpt6_output_limit_leaves_room_for_reasoning():
+    from fin_research.llm.router import load_model_config
+    assert load_model_config()["models"]["gpt6"]["max_tokens"] >= 16000

@@ -220,3 +220,55 @@ def test_unusable_ai_reply_is_skipped_and_run_continues(tmp_path, monkeypatch, p
             recorded = [i for g in run.guard_history for i in g['python']['issues'] if i['code'] == 'review_unavailable']
             assert recorded and all(i['severity'] == 'warning' for i in recorded)
     asyncio.run(check())
+
+
+class StaleError(MockBackend):
+    """첫 수집 검증만 추출 오류를 내고, 재시도에서는 오류 없이 끝나는 Python 검사."""
+    def __init__(self):
+        super().__init__()
+        self.numeric_checks = 0
+
+    async def _verify_numbers(self, run, *, final):
+        if final:
+            return Verification()
+        self.numeric_checks += 1
+        if self.numeric_checks == 1:
+            return Verification(issues=[Issue(code='verification_error',severity='blocking',
+                                              detail='주장 추출·검증 중 오류가 남아 있습니다.')])
+        return Verification()
+
+
+def stale_copying_review(seen):
+    """E가 이전 회차 기록에 있던 오류를 이번 결과처럼 그대로 옮겨 적는 모의 검토."""
+    async def review(self, aid, phase, material):
+        seen.append((phase, material))
+        issues = []
+        if phase == 'guard_collection':
+            issues = [{'code':'verification_error','detail':'주장 추출·검증 중 오류가 남아 있습니다.','severity':'blocking'}]
+        return {'speech':'합성 의미 검토','issues':issues,'questions':[],'evidence_ids':[]}
+    return review
+
+
+def test_llm_copy_of_python_issue_does_not_block_after_python_recovers(tmp_path, monkeypatch):
+    from sai_research_office.agents import AgentRuntime
+    seen = []
+    monkeypatch.setattr(AgentRuntime,'review',stale_copying_review(seen))
+    service = OfficeService(RunStore(tmp_path), lambda mode: StaleError())
+    async def check():
+        state = await service.create(request())
+        service.decide(state.run_id,'plan',Decision(actor='사람',approve=True))
+        return await service.advance(state.run_id)
+    state = asyncio.run(check())
+    collection = [g for g in state.guard_history if g['stage'] == 'collection']
+    # 1차: Python이 실제 오류로 막는다. 2차: Python은 통과하고 E의 복사본은 막지 않는다.
+    assert [g['python']['passed'] for g in collection] == [False, True]
+    assert collection[1]['passed'] and collection[1]['llm']['passed']
+    copied = collection[1]['llm']['review']['issues']
+    assert [(i['code'], i['severity']) for i in copied] == [('verification_error', 'warning')]
+    assert state.status == 'awaiting_final_approval', state.error
+    # E가 받은 재시도 입력은 이전 회차 결과를 이름으로 구분한다
+    retry = [m for phase, m in seen if phase == 'guard_collection'][1]
+    assert retry['verification'] is None
+    assert retry['previous_round_verification']['issues'][0]['code'] == 'verification_error'
+    assert retry['numeric_verification']['issues'] == [] or all(
+        i['code'] != 'verification_error' for i in retry['numeric_verification']['issues'])

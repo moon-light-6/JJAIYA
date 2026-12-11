@@ -36,7 +36,6 @@ from fin_research.verify.state import (
 
 DEFAULTS = {"max_claims": 40, "max_concurrent_extract": 4, "batch_max_chars": 6000}
 BUDGET_EXCEEDED_MARK = "[예산 초과]"
-MIN_SPLIT_LINES = 12  # 이보다 짧은 묶음은 길이 문제가 아니므로 나누지 않는다
 
 Page = tuple[int, str]  # (쪽 번호, 텍스트)
 
@@ -81,21 +80,77 @@ def load_pages(path: str | Path) -> list[Page]:
     ]
 
 
+def _page_blocks(number: int, text: str, max_chars: int) -> list[str]:
+    """한 쪽이 묶음 크기보다 길면 줄 단위로 나눈다.
+
+    나눈 조각에도 같은 [p.N] 표시를 달아 원문 대조(ground_claim)와 쪽 번호가 그대로 맞는다.
+    한 줄이 묶음 크기보다 길면 그 줄은 자르지 않고 혼자 둔다.
+    """
+    marker = f"[p.{number}]\n"
+    whole = marker + text.strip()
+    if len(whole) <= max_chars:
+        return [whole]
+    blocks: list[str] = []
+    lines: list[str] = []
+    for line in text.strip().splitlines():
+        if lines and len(marker) + len("\n".join([*lines, line])) > max_chars:
+            blocks.append(marker + "\n".join(lines))
+            lines = []
+        lines.append(line)
+    if lines:
+        blocks.append(marker + "\n".join(lines))
+    return blocks
+
+
 def batch_pages(pages: list[Page], max_chars: int = DEFAULTS["batch_max_chars"]) -> list[str]:
-    """쪽마다 [p.N] 표시를 붙여 글자 수 기준으로 묶는다. 한 쪽은 중간에 자르지 않는다."""
+    """쪽마다 [p.N] 표시를 붙여 글자 수 기준으로 묶는다. 긴 쪽은 줄 단위로 나눈다."""
     batches: list[str] = []
     current: list[str] = []
     size = 0
     for number, text in pages:
-        block = f"[p.{number}]\n{text.strip()}"
-        if current and size + len(block) > max_chars:
-            batches.append("\n\n".join(current))
-            current, size = [], 0
-        current.append(block)
-        size += len(block)
+        for block in _page_blocks(number, text, max_chars):
+            if current and size + len(block) > max_chars:
+                batches.append("\n\n".join(current))
+                current, size = [], 0
+            current.append(block)
+            size += len(block)
     if current:
         batches.append("\n\n".join(current))
     return batches
+
+
+_PAGE_MARK = re.compile(r"^\[p\.(\d+)\]$")
+
+
+def split_batch(batch: str) -> tuple[str, str] | None:
+    """묶음을 내용 줄 기준으로 반으로 나눈다. 각 절반은 줄마다 원래 [p.N] 표시를 유지한다.
+
+    응답이 출력 한도에서 잘리면 같은 묶음을 다시 보내도 같은 곳에서 잘린다. 그래서 묶음을 줄여 다시 뽑는다.
+    내용 줄이 2개 미만이면 더 나눌 수 없어 None.
+    """
+    rows: list[tuple[int | None, str]] = []
+    page: int | None = None
+    for line in batch.splitlines():
+        mark = _PAGE_MARK.match(line.strip())
+        if mark:
+            page = int(mark[1])
+        elif line.strip():
+            rows.append((page, line))
+    if len(rows) < 2:
+        return None
+
+    def build(part: list[tuple[int | None, str]]) -> str:
+        out: list[str] = []
+        last: object = object()
+        for number, line in part:
+            if number != last and number is not None:
+                out.append(("\n" if out else "") + f"[p.{number}]")
+            last = number
+            out.append(line)
+        return "\n".join(out)
+
+    middle = len(rows) // 2
+    return build(rows[:middle]), build(rows[middle:])
 
 
 # ─────────────────────────── 후처리 (순수 함수, LLM을 믿지 않는 부분) ───────────────────────────
@@ -310,38 +365,27 @@ def _stop(errors: list[str], **update) -> Command:
     return Command(update={"claims": [], "errors": errors,'warnings':[],'coverage':{'selected':0}, "step": "claim_extract", **update}, goto="aggregate")
 
 
-_PAGE_MARK = re.compile(r"^\[p\.\d+\]$")
-
-
-def split_batch(batch: str) -> list[str]:
-    """묶음을 줄 경계에서 둘로 나눈다. 뒤쪽에도 쪽 표시를 붙인다. 너무 짧으면 빈 목록."""
-    lines = [line for line in batch.splitlines() if line.strip()]
-    if len(lines) < MIN_SPLIT_LINES:
-        return []
-    middle = len(lines) // 2
-    marks = [line for line in lines[:middle] if _PAGE_MARK.match(line)]
-    second = lines[middle:]
-    if marks and not _PAGE_MARK.match(second[0]):
-        second = [marks[-1], *second]
-    return ["\n".join(lines[:middle]), "\n".join(second)]
+MAX_SPLIT_DEPTH = 2  # 응답이 깨진 묶음을 반으로 나누는 최대 횟수 (묶음 1개 → 최대 4개)
 
 
 async def _extract_batches(llm, system: str, company: str, batches: list[str], concurrency: int):
     semaphore = asyncio.Semaphore(max(1, concurrency))
 
-    async def run(batch: str) -> ClaimExtraction:
-        # 숫자가 많은 묶음은 응답이 출력 길이 제한에서 잘려 JSON이 깨진다. 같은 입력은 다시 보내도
-        # 잘리므로 나눌 수 있으면 재시도 없이 반으로 나눠 뽑는다. 더 나눌 수 없으면 재시도 후 오류를 남긴다.
-        halves = split_batch(batch)
+    async def call(batch: str, max_retries: int) -> ClaimExtraction:
+        async with semaphore:
+            messages = [SystemMessage(system), HumanMessage(f"기업: {company}\n\n보고서 내용:\n{batch}")]
+            return await ainvoke_structured(llm, messages, ClaimExtraction, max_retries=max_retries)
+
+    async def run(batch: str, depth: int = 0) -> ClaimExtraction:
+        halves = split_batch(batch) if depth < MAX_SPLIT_DEPTH else None
+        if halves is None:
+            return await call(batch, max_retries=2)  # 더 나눌 수 없으면 기존처럼 자기 교정 재시도
         try:
-            async with semaphore:
-                messages = [SystemMessage(system), HumanMessage(f"기업: {company}\n\n보고서 내용:\n{batch}")]
-                return await ainvoke_structured(llm, messages, ClaimExtraction, max_retries=0 if halves else 2)
+            # 잘린 응답은 같은 묶음으로 다시 보내도 같은 곳에서 잘린다. 한 번만 보내고 실패하면 나눈다.
+            return await call(batch, max_retries=0)
         except OutputParseError:
-            if not halves:
-                raise
-        parts = [await run(half) for half in halves]
-        return ClaimExtraction(claims=[claim for part in parts for claim in part.claims])
+            parts = [await run(half, depth + 1) for half in halves]
+            return ClaimExtraction(claims=[claim for part in parts for claim in part.claims])
 
     return await asyncio.gather(*(run(b) for b in batches), return_exceptions=True)
 
