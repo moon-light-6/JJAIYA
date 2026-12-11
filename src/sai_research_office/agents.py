@@ -7,7 +7,8 @@ import threading
 from contextlib import contextmanager
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
+from pydantic_core import PydanticCustomError
 
 from ai_world.aiworld24.organization_engine import OrganizationEngine, OrganizationPermissionError
 from fin_research.llm.budget import Budget, BudgetExceeded
@@ -25,10 +26,36 @@ class Question(Contract):
     text: str = Field(min_length=1, max_length=600)
 
 
+# 발언 길이는 인용 표기를 뺀 본문으로 잰다. 긴 근거 ID([회사키.S46])가 본문보다 길어져
+# 재시도해도 줄지 않는 실패를 막는다. 전체 상한은 인용이 비정상적으로 많은 응답만 거른다.
+SPEECH_BODY_MAX, SPEECH_TOTAL_MAX = 2400, 6000
+CITATION_TAG = re.compile(r'\[(?:\d{8}_\d{4}_(?:consolidated|separate)_\d{14}\.)?S\d+\]')
+
+
+def speech_body(text: str) -> str:
+    """길이 검사용 본문. 인용 표기만 빼고 문장은 그대로 둔다."""
+    return CITATION_TAG.sub('', text)
+
+
 class AgentReply(Contract):
     """발언은 모델이 생성하고 발화자·승인 권한은 코드가 고정한다."""
-    speech: str = Field(min_length=1, max_length=2400,
-        description='2,000자 이내로 쓴다. 세부 수치를 모두 나열하지 말고 핵심만 쓰고, 근거는 evidence_ids로 연결한다.')
+    speech: str = Field(min_length=1,
+        description='인용 표기를 뺀 본문을 2,000자 이내로 쓴다. 세부 수치를 모두 나열하지 말고 핵심만 쓰고, '
+                    '근거는 evidence_ids로 연결한다. 기업이 하나면 문장 안 인용은 [S46]처럼 짧게 쓴다.')
+
+    @field_validator('speech')
+    @classmethod
+    def _speech_length(cls, text: str) -> str:
+        body = len(speech_body(text))
+        if body > SPEECH_BODY_MAX:
+            raise PydanticCustomError('string_too_long',
+                'String should have at most {max_length} characters (인용 표기를 뺀 본문 기준)',
+                {'max_length': SPEECH_BODY_MAX, 'length': body})
+        if len(text) > SPEECH_TOTAL_MAX:
+            raise PydanticCustomError('string_too_long',
+                'String should have at most {max_length} characters (인용 표기 포함 전체 기준, 인용 수를 줄일 것)',
+                {'max_length': SPEECH_TOTAL_MAX, 'length': len(text)})
+        return text
     questions: list[Question] = Field(default_factory=list, max_length=2)
     # 실제 조사에서 정상 근거가 30개를 넘을 수 있다. 개수 대신 아래 실행 장부 검사로 허용 범위를 제한한다.
     evidence_ids: list[str] = Field(default_factory=list,

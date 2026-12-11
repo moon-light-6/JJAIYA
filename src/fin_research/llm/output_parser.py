@@ -93,7 +93,9 @@ def parse_output(text: str, schema: type[T]) -> T:
     except ValidationError as e:
         items = [
             f"{'.'.join(str(p) for p in err['loc']) or '(최상위)'}: {err['msg']}"
-            + (f" (지금 {len(err['input'])}자)" if err['type'] == 'string_too_long' and isinstance(err.get('input'), str) else '')
+            # 검증기가 실제로 잰 길이(ctx.length)가 있으면 그것을 보여 준다(예: 인용 표기를 뺀 본문 길이).
+            + (f" (지금 {(err.get('ctx') or {}).get('length', len(err['input']))}자)"
+               if err['type'] == 'string_too_long' and isinstance(err.get('input'), str) else '')
             for err in e.errors()[:_MAX_ERROR_ITEMS]
         ]
         more = e.error_count() - len(items)
