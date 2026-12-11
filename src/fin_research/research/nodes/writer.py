@@ -22,11 +22,14 @@ from fin_research.research.nodes.supervisor import latest_by_subtopic
 from fin_research.research.state import Brief, Finding, OutlineSection, ResearchNumber, ResearchState
 from fin_research.tools.financial_catalog import CATALOG
 from fin_research.research.text_checks import citations_in, numbers_in
+from fin_research.research.cited_writing import TRAILING_FACTS, source_lines, write_cited
 
 
 # 검사
 
 CONCLUSION_MAX_SENTENCES = 3
+READER_CONCLUSION_MAX_SENTENCES = 5  # 사람이 읽는 보고서의 결론은 질문에 답해야 해서 더 길게 둔다
+UNWRITTEN = "근거와 맞는 문장을 만들지 못해 이 항목은 비워 둡니다."
 TRUNCATED_MARK = " [[잘림]]"  # 출력 한도에 걸려 끊긴 답. 검사에서 걸러 다시 쓰게 한다.
 # 조사 과정의 내부 기록이라 보고서의 '확인하지 못한 내용'에 싣지 않는다.
 _INTERNAL_NOTE = re.compile(r"^(조사 종료 이유:|본 답변은|미해결 질문:)|확인용\)?\.?$|DB 대조값")
@@ -90,6 +93,23 @@ def check_section(written: str, source_text:str, allowed_ids: set[str], allow_nu
     return problems
 
 # 입력 만들기
+def reader_instructions(request: str, comments: list[str]) -> str:
+    """사람이 읽는 Office 보고서용 지시. 질문한 내용을 빠뜨리지 않고 목록 대신 문장으로 쓰게 한다."""
+    text = (
+        "\n\n## 사용자 질문\n" + " ".join(request.split()) +
+        "\n- 질문에서 물은 항목의 수치나 내용이 조사 결과에 있으면 반드시 씁니다. 있는 내용을 확인하지 못했다고 쓰지 않습니다."
+        "\n- 주제 섹션은 질문한 내용을 담는 데 필요하면 10문장까지 씁니다."
+        f"\n- 결론은 {READER_CONCLUSION_MAX_SENTENCES}문장까지 쓰고, 첫 문장에서 질문에 직접 답합니다. 이 지시는 기본 결론의 문장 수와 비교 금지 규칙보다 우선합니다."
+        "\n- 결론에는 숫자·[[FACT]]·출처 번호를 쓰지 않습니다. 입력 수치끼리의 크고 작음은 말로 씁니다(예: 1년 안에 갚아야 할 차입금이 보유 현금보다 많습니다)."
+        "\n- 글머리표나 번호 목록 없이 문단으로 서술합니다."
+        "\n- 확인하지 못한 점은 섹션 끝에 한두 문장으로 묶어 씁니다. [한계]의 항목을 하나씩 옮겨 적지 않습니다."
+    )
+    if comments:
+        text += ("\n\n## 사람 총괄의 수정 의견\n" + "\n".join(f"- {comment}" for comment in comments) +
+                 "\n이전 보고서를 읽은 사람의 의견이므로 반드시 반영합니다. 단, 근거에 없는 숫자나 사실은 만들지 않습니다.")
+    return text
+
+
 def section_source(findings:list[Finding])-> str:
     """LLM에 줄 조사 결과·근거 조각·한계. 검사도 이 글을 기준으로 한다."""
 
@@ -241,6 +261,8 @@ async def write_checked(llm, system,title,source, allowed_ids,fallback,company,y
         return check_section(text, source, allowed_ids, allow_numbers, allowed_numbers, max_sentences)
     def expand(text):
         from sai_research_office.fact_ledger import expand_fact_references
+        if not allow_numbers:
+            text=TRAILING_FACTS.sub('',text)
         return expand_fact_references(text,fact_ledger or [])
     try:
         written=expand(await write_one(llm,system,title,source,company,years))
@@ -278,6 +300,9 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         budget_warning = "writer: 예산 초과로 추가 LLM 호출 없이 확인된 조사 결과와 한계를 출력합니다."
 
     system=load_prompt("writer")
+    reader = state.get('reader_report', False)  # 사람이 읽는 Office 보고서: 요청 반복과 조사 메모 목록을 싣지 않는다
+    if reader:
+        system += reader_instructions(state.get('request') or '', state.get('revision_comments') or [])
     facts=state.get('fact_ledger') or []
     from sai_research_office.fact_ledger import render_fact,ledger_table
     def fact_source(items):
@@ -289,6 +314,23 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
     body=[s for s in outline.sections if s.title not in (SUMMARY_TITLE,CONCLUSION_TITLE)]
     written:dict[str,str]={}
     warnings:list[str]=[budget_warning] if budget_warning else []
+    chunks = state.get('source_chunks') if reader else None  # 있으면 숫자마다 근거 줄을 확인하며 쓴다
+    checks: list[dict] = []
+    year_numbers = {str(y) for y in brief.years} | {str(y - 1) for y in brief.years}
+    table = state.get('code_tables') or ''  # 코드가 보고서에 따로 싣는 표
+
+    async def cited(title, source, lines, usable_facts, free_numbers, if_empty=UNWRITTEN, **options):
+        """문장마다 근거를 확인하며 쓴다. 통과한 문장이 하나도 없으면 if_empty를 싣는다."""
+        source = f"기업: {brief.company}\n사업연도: {years}\n\n{source}"
+        if table:  # 표를 못 보면 AI는 표에 있는 금액을 '확인할 수 없다'고 쓴다.
+            source += ("\n\n[보고서에 함께 실리는 표] 확인된 값이므로 이 금액을 확인할 수 없다고 쓰지 않습니다. "
+                       f"금액은 그대로 옮겨 쓸 수 있습니다.\n{table}")
+            if not options.get('no_numbers'):
+                free_numbers = free_numbers | numbers_in(table)
+        result = await write_cited(llm, system, title, source, lines, usable_facts, free_numbers, **options)
+        checks.extend(result.records)
+        return result.text or if_empty, result.warning
+
 # ① 주제 섹션: 근거가 있는 섹션만 동시에 LLM
     async def body_section(section: OutlineSection)-> tuple[str,str,str | None]:
         findings = findings_of(section)
@@ -298,14 +340,18 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         section_facts=[f for f in facts if set(f['source_ids'])<=set(section.evidence_ids)]
         if section_facts:source+='\n\n[검증된 사실]\n'+fact_source(section_facts)
         fallback = "\n".join(f.summary for f in findings)
-        text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
-                                            fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
+        if chunks is not None and llm is not None:
+            lines = source_lines(source, [e for e in chunks if e['evidence_id'] in section.evidence_ids])
+            text, warning = await cited(section.title, source, lines, section_facts, year_numbers)
+        else:
+            text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
+                                                fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
         notes = list(dict.fromkeys(note.replace("account:", "").replace(" 표준 ID를 지정하세요.", "")
                                    for f in findings for note in f.limitations
                                    if not _INTERNAL_NOTE.search(note) and not denies_computed_ratio(note, facts)))
         if any(f.status == "partial" for f in findings):
             text = "부분 확인된 결과입니다.\n\n" + text
-        if notes:
+        if notes and not reader:
             text += "\n\n확인하지 못한 내용:\n" + "\n".join(f"- {note}" for note in notes)
         return section.title, text, warning
 
@@ -336,10 +382,18 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         else:
             fallback = " ".join(written[s.title].split(". ")[0].rstrip(".") + "." for s in done)
         conclusion = title == CONCLUSION_TITLE
-        text, warning = await write_checked(
-            llm, system, title, body_text, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
-            allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
-            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None,fact_ledger=facts) if llm is not None else (fallback, None)
+        if chunks is not None and llm is not None:
+            if conclusion:  # 결론에는 숫자를 쓰지 않는다.
+                text, warning = await cited(title, body_text, {}, [], year_numbers, if_empty=fallback,
+                                            max_sentences=READER_CONCLUSION_MAX_SENTENCES, no_numbers=True)
+            else:  # 요약은 확인을 통과한 본문의 숫자만 다시 쓸 수 있다.
+                text, warning = await cited(title, body_text, {}, facts, year_numbers | numbers_in(body_text))
+        else:
+            text, warning = await write_checked(
+                llm, system, title, body_text, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
+                allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
+                max_sentences=(READER_CONCLUSION_MAX_SENTENCES if reader else CONCLUSION_MAX_SENTENCES) if conclusion else None,
+                fact_ledger=facts) if llm is not None else (fallback, None)
         if partial:
             text += f"\n\n일부만 확인한 주제: {', '.join(partial)}. 전체 조사 완료를 의미하지 않습니다."
         written[title] = text
@@ -348,13 +402,16 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
 
     # ③ 조립: outline 순서대로
     lines = [f"# {brief.company} 재무 분석 보고서 ({years})", "", f"## {SCOPE_TITLE}", "",
-             scope_section(brief, state.get("request"), list(latest.values())),
+             scope_section(brief.model_copy(update={"focus": []}) if reader else brief,
+                           None if reader else state.get("request"), list(latest.values())),
              "", f"## {STATEMENTS_TITLE}", "", statements_section(list(latest.values()))]
     if facts:lines+=['',ledger_table(facts)]
     for section in outline.sections:
         lines += ["", f"## {section.title}", "", written[section.title]]
     report = re.sub(r"(\[S\d+\])(?:[ \t]*\1)+", r"\1", "\n".join(lines))  # 코드와 모델이 같은 출처를 겹쳐 붙인다
     update: dict = {"report": report + "\n", "step": "writer"}
+    if chunks is not None:
+        update["sentence_checks"] = checks
     if warnings:
         update["errors"] = warnings
     return Command(update=update, goto=END)

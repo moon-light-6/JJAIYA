@@ -14,7 +14,7 @@ const issueCategory = issue => ({actual_error:'실제 오류',missing_data:'자�
   unclear_basis:'기준 불명확',review_required:'해석 검토 필요'}[issue.category] || (issue.severity === 'blocking' ? '진행 차단' : '주의'));
 const modeName = mode => mode === 'live' ? '실제 실행' : '모의 실행';
 const scopeName = scope => scope === 'separate' ? '별도재무제표' : '연결재무제표';
-const modelName = key => ({large:'GPT · 상위 모델',small:'GPT · 경량 모델',gpt6:'GPT',
+const modelName = key => ({large:'GPT · 상위 모델',small:'GPT · 경량 모델',gpt6:'GPT · gpt-6-luna',
   claude:'Claude',deepseek:'딥시크',gemini:'제미나이'}[key] || key || '서버 기본 모델');
 
 function buildModelSelectors() {
@@ -32,7 +32,7 @@ function buildModelSelectors() {
 function selectedModels() {
   return Object.fromEntries(Object.keys(agentRoles).map(id => {
     const value = $('model-' + id).value;
-    return [id, value === 'gpt' ? ('BEF'.includes(id) ? 'large' : 'small') : value];
+    return [id, value === 'gpt' ? 'gpt6' : value];
   }));
 }
 

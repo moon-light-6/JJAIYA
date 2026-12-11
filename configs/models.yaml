@@ -51,6 +51,7 @@ models:
     api_key_env: OPENAI_API_KEY
     supports_temperature: false   # 이 모델은 temperature 지정을 거부한다 (역할의 temperature도 무시)
     max_tokens: 16000             # 생각(reasoning) 토큰도 이 한도에 들어간다. 4096이면 생각만 하다 빈 응답이 난다
+    min_max_tokens: 16000         # 역할이 더 작은 한도(office_agent·writer 8192)를 줘도 이만큼은 확보한다
     timeout: 120
     max_retries: 2
 

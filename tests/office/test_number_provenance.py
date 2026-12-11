@@ -127,3 +127,14 @@ def test_wrong_citation_falls_back_to_other_source():
 def test_check_keeps_paragraph_boundaries():
     results = checker().check(["사업부문 표입니다.[S38]", "| 기타 | 3,556억 원 |"])
     assert [r.status for r in results] == ["other_source"]
+
+
+def test_a_unit_written_with_a_space_and_a_number_after_a_year_are_read_whole():
+    from sai_research_office.number_provenance import read_numbers
+    text = '기타부문 영업손실은 2025년 238,068백만 원, 2024년 367,119백만원입니다. 2025년 5.3% 늘었습니다.'
+    assert sorted(m.value for m in read_numbers(text)) == [Decimal('5.3'), 238_068 * 10**6, 367_119 * 10**6]
+
+
+def test_dates_are_still_not_read_as_numbers():
+    from sai_research_office.number_provenance import read_numbers
+    assert read_numbers('2025.11.28, 2027. 9.13, 2025년 3월 31일, 2025. 12. 31. 현재') == []

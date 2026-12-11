@@ -120,7 +120,9 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
             lines.append(f"다음 계산은 입력 자료나 계산 조건을 확인하지 못했습니다: {missing}")
     answer = "\n".join(lines) if answered or partial else "필요한 자료나 기준을 확인하지 못해 답변을 확정할 수 없습니다."
     # 문서 조사의 보류 사유에 적힌 출처 번호도 합친 목록의 번호로 바꾼다. 같은 사유가 state에도 들어 있다.
-    from fin_research.research.multi_tool_adapter import remap_mentions
+    from fin_research.research.multi_tool_adapter import remap_citations, remap_mentions
+    sentence_checks = [{**check, "text": remap_citations(check["text"], document_ids)}
+                       for check in (document.get("findings") or {}).get("sentence_checks", [])]
     notes = list((document.get("findings") or {}).get("limitations", []))
     renamed = {note: remap_mentions(note, document_ids) for note in notes}
     limitations = list(dict.fromkeys(renamed.get(note, note) for note in list(state["limitations"]) + notes))
@@ -140,6 +142,7 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
         "evidences": evidences, "evidence_count": len(evidences),
         "document_research": document or None,
         "component_status": components,
+        "sentence_checks": sentence_checks,
         "unsupported_items": plan.unsupported_items if plan else [],
         "document_summary": text if plan and (document.get("findings") or {}).get("status") in ("draft", "partial") else "",
         "findings": {"status": "draft" if answered else "partial" if partial else "insufficient_evidence",

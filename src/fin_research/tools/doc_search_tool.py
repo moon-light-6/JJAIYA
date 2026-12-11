@@ -227,6 +227,10 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         results = [{**candidates[key], "rank": rank, "pdf_page": None, "evidence_id": f"S{rank}",
                     "rrf_score": scores.get(key, 0), "neighbor_expansion": key not in scores}
                    for rank, key in enumerate(identifiers, 1)]
+        from fin_research.retrieval.table_header import with_table_header
+        texts = {doc.metadata["chunk_id"]: doc.page_content for doc in self._documents(where)}
+        results = [{**result, "text": with_table_header(result["text"], result["chunk_id"], texts)}
+                   for result in results]
         self._seen.update(identifiers)
         self._calls += 1
         self.last_search_info = {"strategy": "hybrid_notes" if retry else "hybrid_title",

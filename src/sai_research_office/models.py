@@ -42,7 +42,7 @@ class OfficeRequest(Contract):
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
-    max_total_tokens: int = Field(default=5000000, ge=1, le=10000000)
+    max_total_tokens: int = Field(default=7000000, ge=1, le=10000000)
     max_execution_seconds: int = Field(default=3600, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
@@ -133,6 +133,8 @@ class OfficeRun(Contract):
     verification: Verification | None = None
     verification_history: list[dict] = Field(default_factory=list)
     drafts: dict[str, str] = Field(default_factory=dict)
+    report_checks: dict[str, list[dict]] = Field(default_factory=dict)  # 보고서 문장별 근거 확인 결과
+    cited_research: bool = False  # 조사 답변을 문장별 근거 확인 방식으로 만들었는지
     report: str = ""
     decisions: dict[str, dict] = Field(default_factory=dict)
     feedback: list[str] = Field(default_factory=list)

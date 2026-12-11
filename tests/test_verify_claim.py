@@ -369,3 +369,10 @@ def test_decrease_word_elsewhere_in_sentence_does_not_flip_sign():
 def test_gpt6_output_limit_leaves_room_for_reasoning():
     from fin_research.llm.router import load_model_config
     assert load_model_config()["models"]["gpt6"]["max_tokens"] >= 16000
+
+
+def test_gpt6_keeps_its_output_limit_when_a_role_asks_for_less(monkeypatch):
+    from fin_research.llm.client import get_chat_model
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-dummy")
+    assert get_chat_model("gpt6", max_tokens=8192).max_tokens == 16000
+    assert get_chat_model("large", max_tokens=8192).max_tokens == 8192

@@ -155,4 +155,6 @@ def ledger_table(facts):
         lines.append(f"| {f['id']} | {f['label'].replace('|','/')} | {render_fact(f)} | {basis} |")
     if any(f['label']=='ROE' for f in facts):
         lines+=['','ROE = 당기순이익 / 기초·기말 평균 자본총계']
+    if any(f['label']=='현금및현금성자산 증감액' for f in facts):
+        lines+=['','현금및현금성자산 증감액 = 기말 잔액 − 기초 잔액. 환율변동 효과가 포함되어 현금흐름표의 순증감과 다를 수 있습니다.']
     return '\n'.join(lines)

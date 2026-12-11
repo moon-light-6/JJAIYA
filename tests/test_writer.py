@@ -298,6 +298,76 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ReaderReportTest(unittest.TestCase):
+    """Office 보고서는 요청을 반복하거나 조사 메모를 나열하지 않고, 질문과 수정 의견을 작성자에게 알린다."""
+
+    def write(self, **extra):
+        systems = []
+        findings = [FINDINGS[0].model_copy(update={"status": "partial", "limitations": ["연구개발비 근거 없음"]}), *FINDINGS[1:]]
+        brief = BRIEF.model_copy(update={"focus": ["연구개발비를 알려줘"]})
+
+        class Recorder:
+            async def ainvoke(self, messages):
+                systems.append(messages[0].content)
+                return AIMessage("확인한 내용입니다.")
+
+        current = {"brief": brief, "findings": findings, "request": "연구개발비를 알려줘",
+                   "outline": build_outline({"brief": brief, "findings": findings}), **extra}
+        with patch.object(writer, "get_llm_for_role", return_value=Recorder()), \
+                patch.object(writer, "load_prompt", return_value="SYSTEM"):
+            report = asyncio.run(writer_node(current, {})).update["report"]
+        return report, systems[0]
+
+    def test_request_and_research_memo_list_are_left_out(self):
+        report, system = self.write(reader_report=True)
+        for unwanted in ("사용자 요청", "관심 영역", "확인하지 못한 내용:", "연구개발비 근거 없음\n- "):
+            self.assertNotIn(unwanted, report)
+        self.assertIn("## 사용자 질문\n연구개발비를 알려줘", system)
+        self.assertNotIn("수정 의견", system)
+
+    def test_revision_comment_reaches_the_writer(self):
+        _, system = self.write(reader_report=True, revision_comments=["서술형으로 써줘"])
+        self.assertIn("## 사람 총괄의 수정 의견\n- 서술형으로 써줘", system)
+
+    def test_with_source_chunks_every_sentence_is_checked(self):
+        class Model:
+            async def ainvoke(self, messages):
+                return AIMessage('{"sentences": [{"text": "확인한 내용입니다.", "lines": []}, '
+                                 '{"text": "매출은 98765원입니다.", "lines": []}]}')
+
+        current = {"brief": BRIEF, "findings": FINDINGS, "request": "수익성", "reader_report": True,
+                   "outline": build_outline({"brief": BRIEF, "findings": FINDINGS}), "source_chunks": []}
+        with patch.object(writer, "get_llm_for_role", return_value=Model()), \
+                patch.object(writer, "load_prompt", return_value="SYSTEM"):
+            update = asyncio.run(writer_node(current, {})).update
+        self.assertIn("확인한 내용입니다.", update["report"])
+        self.assertNotIn("98765", update["report"])
+        self.assertTrue(any(not c["passed"] for c in update["sentence_checks"]))
+
+    def test_the_writer_sees_the_tables_the_code_adds(self):
+        seen = []
+
+        class Model:
+            async def ainvoke(self, messages):
+                seen.append("\n".join(str(m.content) for m in messages))
+                return AIMessage('{"sentences": [{"text": "유형자산 취득액은 12345원입니다.", "lines": []}]}')
+
+        current = {"brief": BRIEF, "findings": FINDINGS, "request": "설비투자", "reader_report": True,
+                   "outline": build_outline({"brief": BRIEF, "findings": FINDINGS}), "source_chunks": [],
+                   "code_tables": "| 유형자산 취득 | 12345 |"}
+        with patch.object(writer, "get_llm_for_role", return_value=Model()), \
+                patch.object(writer, "load_prompt", return_value="SYSTEM"):
+            update = asyncio.run(writer_node(current, {})).update
+        self.assertTrue(all("| 유형자산 취득 | 12345 |" in text for text in seen))
+        self.assertIn("유형자산 취득액은 12345원입니다.", update["report"])
+
+    def test_other_callers_keep_the_previous_layout(self):
+        report, system = self.write()
+        self.assertIn("- 사용자 요청: 연구개발비를 알려줘", report)
+        self.assertIn("확인하지 못한 내용:\n- 연구개발비 근거 없음", report)
+        self.assertEqual(system, "SYSTEM")
+
+
 class ReplyFormatTest(unittest.TestCase):
     def test_chat_style_json_reply_becomes_plain_body(self):
         reply = ('```json\n{"speech": "F(보고서 작성 및 편집 담당)입니다. 요청하신 수익성 섹션을 작성합니다. '

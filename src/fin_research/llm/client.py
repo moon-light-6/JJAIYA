@@ -118,6 +118,11 @@ def get_chat_model(name: str, **overrides) -> BaseChatModel:
     if cfg.get("base_url") is None and defaults["base_url"]:
         cfg["base_url"] = defaults["base_url"]
 
+    # 생각 토큰이 출력 한도에 들어가는 모델은 역할에서 더 작은 한도를 줘도 최소치를 지킨다.
+    floor = cfg.pop("min_max_tokens", None)
+    if floor:
+        cfg["max_tokens"] = max(cfg.get("max_tokens") or 0, floor)
+
     # ④ 모델 ID: model_env 환경변수가 있으면 우선
     _resolve_model(cfg)
 

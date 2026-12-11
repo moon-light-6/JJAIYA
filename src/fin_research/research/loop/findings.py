@@ -9,6 +9,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field
 
 from fin_research.llm.client import structured
+from fin_research.research.cited_writing import CITED_FINDINGS, answer_cited
 
 PROMPT_PATH = (
     Path(__file__).resolve().parents[4]
@@ -26,6 +27,12 @@ class GroundedAnswer(BaseModel):
     limitations: list[str] = Field(description="누락된 정보나 검증하지 못한 내용")
 
 
+class CheckedAnswer(GroundedAnswer):
+    """문장마다 근거 줄을 확인한 답변. 확인 결과는 조사 검증이 그대로 쓴다."""
+
+    sentence_checks: list[dict] = Field(default_factory=list)
+
+
 def generate_findings(question: str, evidences: list[dict], model) -> GroundedAnswer:
     if not evidences:
         return GroundedAnswer(
@@ -34,6 +41,12 @@ def generate_findings(question: str, evidences: list[dict], model) -> GroundedAn
             evidence_ids=[],
             limitations=["관련 공시 근거를 추가로 확보해야 합니다."],
         )
+
+    if CITED_FINDINGS.get():
+        status, answer, records, limitations = answer_cited(
+            question, evidences, model, PROMPT_PATH.read_text(encoding="utf-8"))
+        return CheckedAnswer(status=status, answer=answer, evidence_ids=inline_citations(answer),
+                             limitations=limitations, sentence_checks=records)
 
     prompt = ChatPromptTemplate.from_messages([
         ("system", PROMPT_PATH.read_text(encoding="utf-8")),

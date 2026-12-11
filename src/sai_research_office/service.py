@@ -53,7 +53,7 @@ def audit_links(run: OfficeRun) -> list[Issue]:
 
 def assemble(run: OfficeRun) -> str:
     """기업별 근거 ID에 조사 대상 키를 붙여 여러 기업의 출처 충돌을 막는다."""
-    lines = ['# SAI Research Office 보고서', '', f"요청: {run.request.request}", '',
+    lines = ['# SAI Research Office 보고서', '',
              '> 모의 실행: 실제 기업 분석 결과가 아닙니다.' if run.request.mode == 'mock'
              else '> 검증 범위: 수치·출처 연결 검사. 해석과 미검증 항목은 사람의 검토 대상입니다.']
     for target in run.request.targets:

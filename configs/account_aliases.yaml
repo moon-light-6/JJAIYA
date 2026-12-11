@@ -82,7 +82,7 @@ items:
     statements: [BS]
     label: 매출채권및기타채권
     exact_name_first: true
-    names: [매출채권 및 기타채권, 매출채권 및 기타유동채권]
+    names: [매출채권 및 기타채권, 매출채권 및 기타유동채권, 매출채권 및 기타수취채권]
     account_ids: [ifrs-full_TradeAndOtherCurrentReceivables]
 
   inventories:

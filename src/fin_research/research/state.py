@@ -137,6 +137,7 @@ class QuestionFinding(BaseModel):
     search_memory: dict[str, Any] = Field(default_factory=dict)
     task_kind: Literal["question", "numeric"] = "question"
     explanation: str = ""
+    sentence_checks: list[dict] = Field(default_factory=list)  # 설명 문장별 근거 확인 결과 (Office)
 
 
 class Finding(BaseModel):
@@ -202,8 +203,14 @@ class ResearchInput(TypedDict):
 
 
 class ResearchState(TypedDict, total=False):
-    fact_ledger: list[dict]  # Office가 독립 검증한 숫자·출처. 외부 보고서에서 추출한 주장과 구분한다.
     """전체 그래프 state. total=False: 노드들이 순서대로 채워 간다."""
+
+    reader_report: bool  # Office 보고서: 요청 반복·조사 메모 목록 없이 문단으로 쓴다
+    revision_comments: list[str]  # 사람이 최종 보고서를 반려하며 적은 수정 의견
+    source_chunks: list[dict]  # 원문 조각. 있으면 작성 AI가 숫자마다 근거 줄을 고른다 (cited_writing.py)
+    sentence_checks: list[dict]  # 문장별 근거 확인 결과
+    code_tables: str  # 코드가 보고서에 따로 싣는 표(설비투자). 작성 AI에게도 보여 준다
+    fact_ledger: list[dict]  # Office가 독립 검증한 숫자·출처. 외부 보고서에서 추출한 주장과 구분한다.
 
     # 입력
     request: str

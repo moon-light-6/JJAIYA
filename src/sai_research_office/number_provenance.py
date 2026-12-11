@@ -26,12 +26,14 @@ _TABLE_SCALES = (1, 10**3, 10**6, 10**8)
 _KOREAN_AMOUNT = re.compile(
     rf'(?<![\w.,])(?:{_NUM}\s*조(?:\s*{_NUM}\s*억)?(?:\s*{_NUM}\s*만)?|{_NUM}\s*억(?:\s*{_NUM}\s*만)?)(?:\s*원)?')
 _TOKEN = re.compile(
-    rf'(?<![\w.,])({_NUM})(?:\s*(%p|%|퍼센트포인트|퍼센트|백만원|십억원|천원|억원|조원|만원|원))?')
+    rf'(?<![\w.,])({_NUM})(?:\s*(%p|%|퍼센트포인트|퍼센트|백만\s*원|십억\s*원|천\s*원|억\s*원|조\s*원|만\s*원|원))?')
 # 근거 ID: S38, 또는 기업·공시 키가 붙은 00159023_2025_consolidated_20260318000532.S38
 _CITATION = re.compile(r'\[([^\]]*)\]')
 _EVIDENCE_ID = re.compile(r'(?:\d{8}_\d{4}_(?:consolidated|separate)_\d{14}\.)?(S\d+)')
 # 연도·날짜: 2025년, 2025.11.28, 2027. 9.13, 2025년 3월 31일
-_DATE = re.compile(r'(?<![\d,.])(?:19|20)\d{2}\s*(?:년|\.)(?:\s*\d{1,2}\s*(?:월|\.))?(?:\s*\d{1,2}\s*일?)?')
+# 월·일은 '월'·'일'이나 점이 있어야 한다. 그렇지 않으면 '2025년 238,068'의 23까지 날짜로 지운다.
+_DATE = re.compile(r'(?<![\d,.])(?:19|20)\d{2}\s*(?:년(?:\s*\d{1,2}\s*월)?(?:\s*\d{1,2}\s*일)?'
+                   r'|\.(?:\s*\d{1,2}(?![\d,%])(?:\s*\.\s*\d{1,2}(?![\d,%])\.?)?)?)')
 _SENTENCE_END = re.compile(r'(?<=[.!?])\s+|\n+')
 
 
@@ -94,7 +96,7 @@ def read_numbers(text: str) -> list[Mention]:
         if unit in _PERCENT:
             found.append(Mention(match.group(0).strip(), 'pct', value, _half_step(number, 1)))
         else:
-            scale = _UNIT_WON[unit]
+            scale = _UNIT_WON[''.join(unit.split())]
             found.append(Mention(match.group(0).strip(), 'won', value * scale, _half_step(number, scale)))
     return found
 

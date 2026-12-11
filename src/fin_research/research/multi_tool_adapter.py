@@ -137,6 +137,8 @@ def convert_result(question: str, result: dict, context: FinancialContext, prefi
         limitations=[remap_mentions(note, mapping) for note in answer.get("limitations", [])], component_status=components,
         unsupported_items=result.get("unsupported_items", []),
         explanation=remap_citations(result.get("document_summary", ""), mapping),
+        sentence_checks=[{**check, "text": remap_citations(check["text"], mapping)}
+                         for check in result.get("sentence_checks", [])],
         retry_question=retry if status != "draft" else None,
         retryable=(result.get("stop_reason") not in ("needs_clarification", "invalid_denominator", "context_mismatch", "budget_exceeded", "no_new_evidence", "repeated_query", "no_next_query")
             and not (result.get("unsupported_items") and components.get("explanation") != "unavailable")),
@@ -165,6 +167,8 @@ def merge_question(previous: QuestionFinding, current: QuestionFinding) -> Quest
         numbers[number.metric] = number
     merged.numbers = list(numbers.values())
     merged.explanation = current.explanation or previous.explanation
+    # 확인 결과는 남긴 설명을 따라간다.
+    merged.sentence_checks = current.sentence_checks if current.explanation else previous.sentence_checks
     merged.component_status = {**previous.component_status, **{
         k: v for k, v in current.component_status.items() if v != "not_requested"}}
     sources = {s.id: s for s in previous.sources}

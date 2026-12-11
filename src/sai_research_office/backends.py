@@ -10,7 +10,9 @@ from pathlib import Path
 
 from .models import Issue, OfficeRun, Target, Verification
 from . import departments
+from .report_checks import cited_detail, cited_issues, missing_required, research_checks
 from .retry_policy import numeric_recheck, pending_question
+from .segment_claims import check_segment_claims
 
 
 def clarified(target: Target, request: str, subtopic_ids=None):
@@ -26,6 +28,16 @@ def resolved(target: Target):
     from fin_research.retrieval.search_target import SearchTarget
     return ResolvedRequest(target.company, "", SearchTarget(target.corp_code, target.fiscal_year,
                           target.scope, target.rcept_no), "사용자 지정 사업보고서", "사람이 확인한 조사 범위")
+
+
+def filing_access(data, target: Target):
+    """승인한 공시로 한정한 계정 저장소와 조회 조건."""
+    from fin_research.tools.financial_models import FinancialContext
+    store = data.account_store
+    if hasattr(store, 'for_receipt'):
+        store = store.for_receipt(target.rcept_no)
+    return store, FinancialContext(company=target.company, corp_code=target.corp_code, year=target.fiscal_year,
+                                   scope=target.scope, rcept_no=target.rcept_no)
 
 
 def collection_text(run: OfficeRun, target: Target) -> str:
@@ -60,7 +72,8 @@ def narrative_only(report: str) -> str:
     """
     from fin_research.research.nodes.writer import STATEMENTS_TITLE
     from .fact_ledger import COVENANT_PREFIX
-    code_sections = (f'## {STATEMENTS_TITLE}', '## 검증된 수치 장부')
+    from .report_additions import CAPEX_TITLE
+    code_sections = (f'## {STATEMENTS_TITLE}', '## 검증된 수치 장부', f'## {CAPEX_TITLE}')
     kept, skipping = [], False
     for line in report.splitlines():
         if line.startswith('## '):
@@ -277,8 +290,11 @@ class LiveBackend(MockBackend):
     async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """상위 조직의 업무를 기존 다중 도구 Researcher에 전달하고 이전 검색 이력을 보존한다."""
         from fin_research.companies import use_run_companies
+        from fin_research.research.cited_writing import cited_findings
         from fin_research.research.nodes.researcher import make_loop_researcher
         from fin_research.research.state import Brief, Finding
+        # 이전 방식으로 조사한 결과가 남은 실행은 이전 검증을 계속 쓴다.
+        run.cited_research = run.cited_research or not run.findings
         for target in run.request.targets:
             wanted = selected.get(target.key, [])
             if not wanted:
@@ -312,11 +328,12 @@ class LiveBackend(MockBackend):
                     actor = CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None
                     self.emit('tool_task_started', actor=actor,
                               target_key=target.key, subtopic_id=topic.id)
-                    out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
-                                            'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
-                                            'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
-                                                if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
-                                            'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
+                    with cited_findings():
+                        out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
+                                                'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
+                                                'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
+                                                    if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
+                                                'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
                     self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
@@ -334,14 +351,19 @@ class LiveBackend(MockBackend):
             data = await self.prepare(target)
             from .fact_ledger import build_fact_ledger
             from fin_research.verify.note_facts import extract_note_facts
-            from fin_research.tools.financial_models import FinancialContext
-            account_store=data.account_store.for_receipt(target.rcept_no) if hasattr(data.account_store,'for_receipt') else data.account_store
+            account_store, context = filing_access(data, target)
             ledger,ledger_issues=await asyncio.to_thread(build_fact_ledger,run,target,account_store)
             run.fact_ledger[target.key]=ledger
             result.issues.extend(ledger_issues)
-            context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
-                                      scope=target.scope,rcept_no=target.rcept_no)
             run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(run.evidences.get(target.key,[]),context)]
+            if (target.key in run.report_checks) if final else run.cited_research:
+                # 쓸 때 문장마다 확인했으므로 완성된 글에서 주장을 다시 뽑아 맞히지 않는다. 숫자는 위의 장부가 검사한다.
+                detail = cited_detail(run.report_checks[target.key] if final
+                                      else research_checks(run.findings.get(target.key, [])))
+                result.details[target.key] = {**detail, 'fact_ledger': ledger, 'note_facts': run.note_facts[target.key]}
+                result.issues.extend(cited_issues(detail, ledger, run.request.required_verification_items,
+                                                  target.key, final=final))
+                continue
             text = narrative_only(run.drafts.get(target.key, '')) if final else collection_text(run, target)
             path = self.root / target.key / ('draft_pages.json' if final else 'finding_pages.json')
             path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
@@ -355,6 +377,7 @@ class LiveBackend(MockBackend):
             detail = to_plain(raw)
             from fin_research.verify.diagnostics import split_diagnostics
             detail['errors'],detail['warnings']=split_diagnostics(detail.get('errors',[]),detail.get('warnings',[]))
+            check_segment_claims(detail, run.evidences.get(target.key, []), ledger, target.company)
             detail['fact_ledger']=ledger
             detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
@@ -380,10 +403,7 @@ class LiveBackend(MockBackend):
             matched={requirement_key(c['item'],c.get('operation','level'),c.get('base_item'),c.get('value_kind','level')) for c in detail.get('claims',[])
                      if any(v['claim_id']==c['id'] and v['label']=='match' for v in detail.get('verdicts',[]))}
             matched.update(requirement_key(f['label']) for f in ledger)
-            for item in run.request.required_verification_items:
-                if requirement_key(item) not in matched:
-                    result.issues.append(Issue(code='required_verification_missing',detail=f'필수 항목 {item}의 검증을 완료하지 못했습니다.',
-                        target_key=target.key,subject=item,category='missing_data',severity='blocking'))
+            result.issues.extend(missing_required(run.request.required_verification_items, matched, target.key))
             if detail.get('errors'):
                 result.issues.append(Issue(code='verification_error', detail='주장 추출·검증 중 오류가 남아 있습니다.',
                                           severity='blocking', target_key=target.key))
@@ -415,16 +435,41 @@ class LiveBackend(MockBackend):
             if issues:
                 findings = [f.model_copy(update={'limitations': list(dict.fromkeys(
                     f.limitations + report_notes(issues, f.subtopic_id)))}) for f in findings]
-            state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
+            state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings,
+                     'reader_report': True, 'revision_comments': revision_comments(run),
+                     'source_chunks': run.evidences.get(target.key, [])}
             state['fact_ledger']=run.fact_ledger.get(target.key,[])
             state['outline'] = build_outline(state)
+            capex = await self._capex_table(run, target)  # 작성 AI도 보고, 보고서에도 같은 표를 넣는다
+            state['code_tables'] = capex
             from fin_research.companies import use_run_companies
             with use_run_companies([resolved(target).company_config]):
                 result = await writer_node(state, self.config(run, target))
+            run.report_checks.pop(target.key, None)
+            if 'sentence_checks' in result.update:
+                run.report_checks[target.key] = result.update['sentence_checks']
             from .fact_ledger import add_covenant_lines, covenant_lines
-            reports[target.key] = add_covenant_lines(result.update['report'], covenant_lines(
+            report = add_covenant_lines(result.update['report'], covenant_lines(
                 run.fact_ledger.get(target.key, []), run.evidences.get(target.key, []), target.fiscal_year))
+            from .report_additions import add_borrowing_notes, add_capex_section, borrowing_notes
+            report = add_borrowing_notes(report, borrowing_notes(
+                run.fact_ledger.get(target.key, []), run.evidences.get(target.key, []), target.fiscal_year))
+            reports[target.key] = add_capex_section(report, capex)
         return reports
+
+    async def _capex_table(self, run: OfficeRun, target) -> str:
+        """설비투자를 물었으면 현금흐름표의 취득액 표를 만든다."""
+        from .report_additions import asks_capex, capex_rows, capex_section
+        if not asks_capex(run.request.request):
+            return ''
+        store, context = filing_access(await self.prepare(target), target)
+        return capex_section(await asyncio.to_thread(capex_rows, store, context), context)
+
+
+def revision_comments(run: OfficeRun) -> list[str]:
+    """사람이 최종 보고서를 반려하며 적은 의견. 작성자에게 반영할 지시로 전달한다."""
+    return [d['comment'] for d in run.decisions.values()
+            if d['stage'] == 'final' and not d['approve']][-3:]
 
 
 def make_backend(mode: str):
