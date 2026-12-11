@@ -16,22 +16,30 @@ Kind = Literal['won', 'pct']
 Status = Literal['cited', 'paragraph', 'ledger', 'other_source', 'missing']
 
 _NUM = r'\d[\d,]*(?:\.\d+)?'
-_KOREAN_SCALE = {'조': 10**12, '억': 10**8, '만': 10**4}
+_KOREAN_SCALE = {'조': 10**12, '십억': 10**9, '억': 10**8, '백만': 10**6, '만': 10**4}
 _UNIT_WON = {'원': 1, '천원': 10**3, '만원': 10**4, '백만원': 10**6, '억원': 10**8, '십억원': 10**9, '조원': 10**12}
 _PERCENT = ('%p', '%', '퍼센트포인트', '퍼센트')
-# 단위가 빠진 표 숫자는 이 단위들 중 하나로 적혀 있다고 보고 모두 펼친다.
-_TABLE_SCALES = (1, 10**3, 10**6, 10**8)
+# '(단위: …)' 표기가 없는 표 숫자는 이 단위들 중 하나로 적혀 있다고 보고 모두 펼친다.
+_TABLE_SCALES = (1, 10**3, 10**6, 10**8, 10**9, 10**12)
+# 근거 원문의 표 단위 표기: '(단위: 십억원)', '(단위 : 백만원, 외화단위…)', '[단위: 십억 원]'
+_UNIT_HEADER = re.compile(r'단위\s*[:：]\s*([^)\]\n|/]{0,30})')
+# 표기 안에서 처음 나온 원화 단위. '천USD'·'tCO2-eQ'·'주'·'%'는 원화가 아니다.
+_HEADER_WON = re.compile(r'(십억|백만|천|억|조|만)?\s*원')
+_HEADER_SCALE = {None: 1, '천': 10**3, '만': 10**4, '백만': 10**6, '억': 10**8, '십억': 10**9, '조': 10**12}
 
 # '1조 732억원', '17조 992억 원', '3,556억 원'처럼 한글 자릿수가 섞인 금액
+# '4조 872십억원'(=4조 8,720억), '1조 234,567백만원'처럼 조 뒤에 십억·백만이 오는 공시 표기도 한 금액이다 (6801deb0)
 _KOREAN_AMOUNT = re.compile(
-    rf'(?<![\w.,])(?:{_NUM}\s*조(?:\s*{_NUM}\s*억)?(?:\s*{_NUM}\s*만)?|{_NUM}\s*억(?:\s*{_NUM}\s*만)?)(?:\s*원)?')
+    rf'(?<![\w.,])(?:{_NUM}\s*조(?:\s*{_NUM}\s*(?:십억|백만|억))?(?:\s*{_NUM}\s*만)?|{_NUM}\s*억(?:\s*{_NUM}\s*만)?)(?:\s*원)?')
 _TOKEN = re.compile(
     rf'(?<![\w.,])({_NUM})(?:\s*(%p|%|퍼센트포인트|퍼센트|백만원|십억원|천원|억원|조원|만원|원))?')
 # 근거 ID: S38, 또는 기업·공시 키가 붙은 00159023_2025_consolidated_20260318000532.S38
 _CITATION = re.compile(r'\[([^\]]*)\]')
 _EVIDENCE_ID = re.compile(r'(?:\d{8}_\d{4}_(?:consolidated|separate)_\d{14}\.)?(S\d+)')
-# 연도·날짜: 2025년, 2025.11.28, 2027. 9.13, 2025년 3월 31일
-_DATE = re.compile(r'(?<![\d,.])(?:19|20)\d{2}\s*(?:년|\.)(?:\s*\d{1,2}\s*(?:월|\.))?(?:\s*\d{1,2}\s*일?)?')
+# 연도·날짜: 2025년, 2025년 3월, 2025년 3월 31일, 2025.11.28, 2027. 9.13, 2025.12
+# '일'은 '월' 뒤에서만 날짜로 본다. ('2024년 2조 5,899억 원'의 '2'를 날짜로 지우던 문제, d07b8672)
+_DATE = re.compile(r'(?<![\d,.])(?:19|20)\d{2}\s*(?:년(?:\s*\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?)?'
+                   r'|\.\s*\d{1,2}\s*\.?(?:\s*\d{1,2}\b\.?)?)')
 # 문장 끝(. ! ?) 뒤에 붙은 근거 표시 '[S1] [S2]'까지 그 문장에 포함한다.
 _SENTENCE = re.compile(r'\S[^\n]*?(?:[.!?](?:\s*\[[^\]\n]*\])*(?=\s|$)|$)', re.M)
 
@@ -79,7 +87,7 @@ def read_numbers(text: str) -> list[Mention]:
     text = _strip_non_numbers(text)
     found: list[Mention] = []
     for match in _KOREAN_AMOUNT.finditer(text):
-        parts = re.findall(rf'({_NUM})\s*(조|억|만)', match.group(0))
+        parts = re.findall(rf'({_NUM})\s*(조|십억|백만|억|만)', match.group(0))
         values = [_decimal(n) for n, _ in parts]
         if not parts or any(v is None for v in values):
             continue
@@ -123,18 +131,39 @@ class ValuePool:
         return index < len(values) and values[index] <= mention.value + margin
 
 
+def header_scale(header: str) -> int | None:
+    """'(단위: …)' 표기의 원화 배수. 원화 단위가 없으면(%, 주, 천USD 등) None."""
+    match = _HEADER_WON.search(header)
+    return _HEADER_SCALE[match.group(1)] if match else None
+
+
+def table_scales(text: str) -> list[tuple[int, tuple[int, ...]]]:
+    """(시작 위치, 펼칠 배수) 목록. 첫 '단위' 표기 앞은 여러 단위, 그 뒤는 표기된 단위로만 펼친다."""
+    spans = [(0, _TABLE_SCALES)]
+    for match in _UNIT_HEADER.finditer(text):
+        scale = header_scale(match.group(1))
+        spans.append((match.start(), (scale,) if scale else ()))
+    return spans
+
+
 def source_pool(texts: Iterable[str]) -> ValuePool:
-    """근거 원문의 숫자를 대조 값으로 펼친다. 단위가 빠진 표 숫자는 여러 단위로 펼친다."""
+    """근거 원문의 숫자를 대조 값으로 펼친다.
+
+    단위 없는 표 숫자는 바로 앞의 '(단위: …)' 표기대로 펼친다. 표기가 없으면 여러 단위로 펼친다.
+    원화가 아닌 표기('%', '주', '천USD') 뒤의 숫자는 금액으로 펼치지 않는다.
+    """
     pool = ValuePool()
     for text in texts:
         for mention in read_numbers(text):
             pool.add(mention.kind, mention.value)
+        spans = table_scales(text)
+        starts = [start for start, _ in spans]
         for match in _TOKEN.finditer(_strip_non_numbers(text)):
             number, unit = match.groups()
             value = _decimal(number)
             if value is None or unit is not None:
                 continue
-            for scale in _TABLE_SCALES:
+            for scale in spans[bisect_left(starts, match.start() + 1) - 1][1]:
                 pool.add('won', value * scale)
             pool.add('pct', value)  # 비율 표는 % 기호 없이 숫자만 적기도 한다
     return pool

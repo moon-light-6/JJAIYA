@@ -175,3 +175,83 @@ def test_drop_flagged_sentences_matches_value_not_text():
 
 def test_drop_flagged_sentences_keeps_text_without_corrections():
     assert drop_flagged_sentences("매출은 1조원입니다.", []) == ("매출은 1조원입니다.", [])
+
+
+# ---------- 근거 원문의 표 단위 표기 ----------
+
+from sai_research_office.number_provenance import header_scale, source_pool
+
+
+def _found(source: str, claim: str) -> bool:
+    return source_pool([source]).contains(read_numbers(claim)[0])
+
+
+def test_header_scale_reads_first_won_unit():
+    assert header_scale('십억원') == header_scale('십억 원') == 10**9
+    assert header_scale('백만원, 외화단위: 천USD') == 10**6
+    assert header_scale('KAU, 천원') == 10**3 and header_scale('조 원') == 10**12
+    assert all(header_scale(h) is None for h in ('%', '주', '천USD, 천EUR', 'tCO2-eQ', '천 명'))
+
+
+def test_billion_won_table_matches_converted_amount():
+    """1b1e15df: '(단위: 십억원) … 계 2,985'를 읽지 못해 Guard ②가 두 번 막았다."""
+    source = '사채 및 차입금의 만기별 상환계획 (단위: 십억원) 만기 단기차입금 장기차입금 사채 계 계 132 874 1,979 2,985'
+    assert _found(source, '2,985십억원') and _found(source, '2조 9,850억원')
+    assert _found('영업실적 분석 (단위: 십억원) 서치플랫폼 4,168.9 3,946.2', '4조 1,689억원')
+
+
+def test_unit_header_limits_scales_and_blocks_coincidental_match():
+    source = '(단위: 천원) 차입금 및 사채 | 2,985,695,375'
+    assert _found(source, '2조 9,857억원')
+    assert not _found(source, '2,985억원')  # 표기가 없을 때처럼 원·백만원으로 펼치지 않는다
+
+
+def test_unit_header_changes_within_one_source():
+    source = '(단위: 십억원) 영업수익 12,035.0 / (단위: 천원) 법인세비용 728,507,240'
+    assert _found(source, '12조 350억원') and _found(source, '7,285억원')
+    assert not _found(source, '12,035원')
+
+
+def test_non_won_header_is_not_expanded_as_amount():
+    source = '(단위: 주) 발행주식수 158,309,000 / 비율 34.6'
+    assert not _found(source, '158,309,000원') and _found(source, '34.6%')
+
+
+def test_numbers_without_header_still_expand_to_all_scales():
+    assert _found('서치플랫폼 4,168.9', '4조 1,689억원') and _found('매출 17,099,213', '17조 992억원')
+
+
+# ---------- 연도 바로 뒤 금액 ----------
+
+def test_year_does_not_swallow_following_trillion_amount():
+    """d07b8672: '2024년 2조 5,899억 원'의 '2'를 날짜로 지워 '5,899억 원'으로 읽고 막았다."""
+    assert [m.raw for m in read_numbers('2024년 2조 5,899억 원보다 증가')] == ['2조 5,899억 원']
+    assert [m.raw for m in read_numbers('2024년 3조 872억 원에서 2025년 3조 6,424억 원으로')] == ['3조 872억 원', '3조 6,424억 원']
+    assert [m.raw for m in read_numbers('2025년 12조 350억원')] == ['12조 350억원']
+
+
+def test_full_dates_are_still_removed():
+    assert [m.raw for m in read_numbers('2025년 3월 31일 1,000억원')] == ['1,000억원']
+    assert [m.raw for m in read_numbers('2027. 9.13 만기 300억원')] == ['300억원']
+    assert [m.raw for m in read_numbers('2025.11.28 기준 5%')] == ['5%']
+    assert [m.raw for m in read_numbers('2025년 3월 차입 200억원')] == ['200억원']
+
+
+# ---------- 조 뒤에 십억·백만이 오는 공시 표기 ----------
+
+def test_trillion_with_billion_or_million_suffix_is_one_amount():
+    """6801deb0: KB금융 '4조 872십억원'을 '4조'와 '872십억원'으로 나눠 읽어 '4조 8,720억원'을 막았다."""
+    read = lambda t: [(m.raw, int(m.value)) for m in read_numbers(t)]
+    assert read('비이자이익 4조 872십억원') == [('4조 872십억원', 4_872_000_000_000)]
+    assert read('총영업이익 17조 945십억원') == [('17조 945십억원', 17_945_000_000_000)]
+    assert read('이자이익 13조 73십억원') == [('13조 73십억원', 13_073_000_000_000)]
+    assert read('5조 78십억원') == [('5조 78십억원', 5_078_000_000_000)]
+    assert read('1조 234,567백만원') == [('1조 234,567백만원', 1_234_567_000_000)]
+    assert read('4조 8,720억원 / 1조 732억원 / 671십억원') == [
+        ('4조 8,720억원', 4_872_000_000_000), ('1조 732억원', 1_073_200_000_000), ('671십억원', 671_000_000_000)]
+
+
+def test_converted_amount_matches_mixed_notation_source():
+    source = '비이자이익은 전년 대비 671십억원 증가한 4조 872십억원을 달성하였습니다.'
+    assert source_pool([source]).contains(read_numbers('4조 8,720억원')[0])
+    assert not source_pool([source]).contains(read_numbers('4조 9,720억원')[0])
