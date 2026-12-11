@@ -212,8 +212,7 @@ class OfficeService:
                     raise Conflict('미검증·부분 결과의 한계를 확인한 뒤 승인해야 합니다.')
                 self.store.write_report(run, final=True)
             run.decisions[decision.decision_id] = payload
-            if decision.approve and decision.comment.strip():
-                run.feedback.append(decision.comment)
+            # 승인 문구('계획 승인, 진행')는 피드백이 아니다. 검색어에 붙던 문제가 있어 반려 사유만 피드백으로 넘긴다.
             self.emit(run, 'human_decision', **payload)
             if decision.approve:
                 run.status = 'ready' if stage == 'plan' else 'completed'

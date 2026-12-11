@@ -133,6 +133,8 @@ class QuestionFinding(BaseModel):
     stop_reason: str = "pending"
     component_status: dict[str, str] = Field(default_factory=dict)
     attempts: list[dict[str, Any]] = Field(default_factory=list)
+    # number_mode='cards'의 D 답변 (quotes·statements·missing·status). 근거 번호는 보고서 전체 번호
+    card_answer: dict[str, Any] | None = None
     unsupported_items: list[str] = Field(default_factory=list)
     search_memory: dict[str, Any] = Field(default_factory=dict)
     task_kind: Literal["question", "numeric"] = "question"

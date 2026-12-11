@@ -11,7 +11,7 @@ from fin_research.llm.budget import BudgetExceeded
 from fin_research.llm.client import model_label
 from fin_research.research.loop.evaluator import evaluate_evidence
 from fin_research.research.loop.executor import execute_search
-from fin_research.research.loop.findings import GroundedAnswer, generate_findings
+from fin_research.research.loop.findings import GroundedAnswer, card_as_findings, generate_card_findings, generate_findings
 from fin_research.research.loop.state import LoopState
 from fin_research.tools.doc_search_tool import DocumentSearchTool
 
@@ -107,8 +107,12 @@ def run_research_loop(
     target: SearchTarget | None = None,
     progress: ProgressCallback | None = None,
     previous_result: dict | None = None,
+    answer_options: dict | None = None,
 ) -> dict:
     """검색·평가를 제한 횟수만큼 반복하고 근거와 조사 이력을 반환합니다.
+
+    answer_options={'format': 'cards', 'notes': [...], 'human_feedback': '...'}이면 마지막 답변을
+    카드 형식(CardAnswer)으로 만든다. 검색·평가는 같다.
 
     model을 주면(테스트) 평가·작성 모두 그 모델을 쓰고, 없으면 models.yaml의
     loop_evaluator·loop_findings 역할로 각각 생성한다.
@@ -234,9 +238,24 @@ def run_research_loop(
             selected = [item for item in state["evidences"] if item["evidence_id"] in selected_ids]
             errors = []
             generation_question = state["question"]
+            cards = (answer_options or {}).get("format") == "cards"
             for attempt in range(2):
                 try:
                     report_progress(progress, f"출처가 연결된 답변 생성 중 · 시도 {attempt + 1}/2")
+                    if cards:
+                        card = generate_card_findings(
+                            state["question"], selected, findings_model,
+                            notes=list(answer_options.get("notes") or []) + [f"출력 검사 실패: {e}" for e in errors],
+                            human_feedback=answer_options.get("human_feedback") or "")
+                        findings_dict = card_as_findings(card)
+                        report_progress(progress, f"카드 답변 생성 완료 · 상태: {card.status}")
+                        return {
+                            "findings": findings_dict,
+                            "llm_calls": state["llm_calls"] + attempt + 1,
+                            "generation_errors": errors,
+                            "stop_reason": ("answer_insufficient" if findings_dict["status"] == "insufficient_evidence"
+                                            else state["stop_reason"]),
+                        }
                     findings = generate_findings(generation_question, selected, findings_model)
                     report_progress(progress, f"답변 생성 완료 · 상태: {findings.status}")
                     return {

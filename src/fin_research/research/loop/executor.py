@@ -23,7 +23,7 @@ class ResearchToolExecutor:
 
     def __init__(self, context, persist_directory, target, *, account_tool=None, search_function=None,
                  model=None, model_name=None, budget=None, max_rounds=3, top_k=5, progress=None, source_format="xml", xml_version=1,
-                 document_memory=None):
+                 document_memory=None, answer_options=None):
         """도구와 모델을 주입하고 실제 DB·임베딩은 필요한 단계에서만 준비한다."""
         self.context, self.persist_directory, self.target = context, persist_directory, target
         self.account_tool, self.search_function = account_tool, search_function
@@ -32,6 +32,7 @@ class ResearchToolExecutor:
         self.source_format = source_format
         self.xml_version = xml_version
         self.document_memory = document_memory
+        self.answer_options = answer_options
         self.lookup_limitations = []
         self.calculation_limitations = []
         self.calculation_stop_reason = ""
@@ -110,4 +111,5 @@ class ResearchToolExecutor:
             model=self.model, search_function=self.search_function, target=self.target,
             budget=self.budget, progress=self.progress,
             previous_result=self.document_memory,
+            **({"answer_options": self.answer_options} if self.answer_options else {}),
         )

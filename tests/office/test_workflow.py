@@ -273,3 +273,25 @@ def test_observation_api_approval_and_report_boundaries(service):
     assert client.get(root + '/report?final=true').status_code == 200
     assert len(client.get(root + '/events').json()) > 10
     assert client.get('/api/office/runs/missing').status_code == 404
+
+
+def test_cards_mode_runs_end_to_end_with_mock(service):
+    """number_mode='cards': D 카드 등록 → Guard ② → F 카드 초안 → Guard ③ → 렌더링 보고서까지 모의로 끝까지 간다."""
+    run_id = ready(service, request(number_mode='cards'))
+    state = run(service.advance(run_id))
+    assert state.status == 'awaiting_final_approval', state.error
+    key = state.request.targets[0].key
+    assert state.facts[key] and all(f['origin'] == 'source' for f in state.facts[key])
+    assert state.statements[key][0]['location'].endswith('.q1#1')
+    assert '{F1}' in state.statements[key][0]['text'] and state.quote_issues[key] == []
+    assert '{F' in state.drafts[key]                     # Guard ③은 카드 번호 그대로의 초안을 본다
+    for heading in ('### 1. 분석 범위', '### 3. 분석 및 해석', '### 5. 출처 및 계산 근거'):
+        assert heading in state.report
+    assert '{F' not in state.report and '10억 원' in state.report   # 1,000 백만원 → 10억 원
+    assert all(g['python']['passed'] for g in state.guard_history[1:])
+
+
+def test_approval_comment_is_not_feedback(service):
+    state = run(service.create(request()))
+    service.decide(state.run_id, 'plan', decision(comment='계획 승인, 진행'))
+    assert service.store.get(state.run_id).feedback == []

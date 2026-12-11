@@ -88,11 +88,19 @@ class MockBackend:
                     continue
                 eid = f"S{[x['id'] for x in run.plans[target.key]['subtopics']].index(topic['id'])+1}"
                 text = f"모의 실행용 합성 {topic['title']} 근거입니다. 실제 기업 분석 결과가 아닙니다."
+                cards = run.request.number_mode == 'cards'
+                source_text = text + (" (단위: 백만원) 합성 금액 | 1,000" if cards else "")
                 evidence[eid] = {"evidence_id": eid, "source_file": f"mock://{target.key}",
-                                 "chunk_id": topic['id'], "text": text, "source_format": "mock"}
+                                 "chunk_id": topic['id'], "text": source_text, "source_format": "mock"}
+                # cards 모의: D는 원문 숫자 하나를 인용하고 숫자 없는 문장 하나를 낸다.
+                card = {'status': 'answered', 'missing': [],
+                        'quotes': [{'key': 'q1', 'label': f"{topic['title']} 합성 금액", 'period': 'current',
+                                    'evidence_id': eid, 'source_text': '1,000', 'unit': '백만원'}],
+                        'statements': [{'text': f"{topic['title']} 합성 금액은 {{q1}}입니다.", 'evidence_ids': [eid]}]}
                 # 모의 실행도 C의 숫자 업무 뒤에는 D가 처리할 미완료 설명 질문을 남긴다.
                 questions = [QuestionFinding(question=q, status='insufficient_evidence' if actor == 'C' else 'draft',
-                    summary='' if actor == 'C' else text, retryable=actor == 'C') for q in topic.get('questions', [])]
+                    summary='' if actor == 'C' else text, retryable=actor == 'C',
+                    card_answer=card if cards and actor != 'C' else None) for q in topic.get('questions', [])]
                 finding = Finding(subtopic_id=topic['id'], status="partial" if actor == 'C' and questions else "draft", summary=f"{text} [{eid}]",
                                   evidence_ids=[eid], sources=[EvidenceRef(id=eid, source_file=f"mock://{target.key}",
                                   chunk_id=topic['id'], quote=text)], round=run.research_round,
@@ -100,14 +108,41 @@ class MockBackend:
                 old[topic['id']] = finding.model_dump(mode="json")
             run.findings[target.key] = list(old.values())
             run.evidences[target.key] = list(evidence.values())
+            if run.request.number_mode == 'cards':
+                from .card_collect import register_cards
+                register_cards(run, target.key)
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
-        """실제 정확도를 주장하지 않고 모의 검증임을 명시한다."""
-        return Verification(details={"mode": "mock", "stage": "report" if final else "collection",
-                                     "note": "합성 흐름 검증이며 실제 수치·모델 성능 평가가 아님"})
+        """실제 정확도를 주장하지 않고 모의 검증임을 명시한다. cards 모의는 카드 문장 검사를 그대로 돌린다."""
+        result = Verification(details={"mode": "mock", "stage": "report" if final else "collection",
+                                       "note": "합성 흐름 검증이며 실제 수치·모델 성능 평가가 아님"})
+        if run.request.number_mode == 'cards':
+            from .fact_checks import card_checks
+            for target in run.request.targets:
+                detail, issues = card_checks(run, target.key, [], final=final)
+                result.details[target.key] = detail
+                result.issues.extend(issues)
+        return result
 
     async def _write_tools(self, run: OfficeRun) -> dict[str, str]:
         """승인 전 산출물은 모의 표시와 근거를 포함한 초안으로 만든다."""
+        if run.request.number_mode == 'cards':
+            from .card_report import write_draft
+            from .facts import Fact, FactBook
+
+            async def ask(system, user):
+                # 모의 F: D 문장을 그대로 옮긴다. 결론은 숫자 없는 고정 문장.
+                if '[D 문장]' in user:
+                    block = user.split('[D 문장]\n', 1)[1].split('\n\n', 1)[0]
+                    return ' '.join(line.removeprefix('- ') for line in block.splitlines())
+                return '모의 결론입니다.'
+            drafts = {}
+            for t in run.request.targets:
+                book = FactBook(t.key, [Fact.model_validate(f) for f in run.facts.get(t.key, [])])
+                drafts[t.key], _ = await write_draft(ask, company=t.company, year=t.fiscal_year,
+                    topics=run.plans[t.key]['subtopics'], statements=run.statements.get(t.key, []), book=book,
+                    known={e['evidence_id'] for e in run.evidences.get(t.key, [])})
+            return drafts
         return {t.key: f"# {t.company} 분석 보고서\n\n> MOCK: 실제 기업 분석이 아닌 합성 흐름 시연입니다.\n\n"
                 + "\n\n".join(f"## {f['subtopic_id']}\n\n{f['summary']}" for f in run.findings.get(t.key, []))
                 for t in run.request.targets}
@@ -212,6 +247,18 @@ class LiveBackend(MockBackend):
                 continue
             data = await self.prepare(target)
             config = self.config(run, target)
+            cards = run.request.number_mode == 'cards'
+            if cards:
+                from .card_collect import human_feedback, question_notes, register_cards
+                issues = run.verification.issues if run.verification else []
+
+                def card_inputs(topic_id, key=target.key):
+                    # 질문은 그대로 두고, 사람 의견과 Guard 지적을 답변 프롬프트의 별도 칸으로 넘긴다.
+                    from fin_research.llm.agent_scope import CURRENT_AGENT
+                    if (CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None) != 'D':
+                        return {}
+                    return {'answer_format': 'cards', 'question_notes': question_notes(issues, key, topic_id),
+                            'human_feedback': human_feedback(run.feedback), 'document_corrections': []}
             if target.key not in self.researchers:
                 self.researchers[target.key] = make_loop_researcher(
                     search_tools=data.search_tools, account_tool=data.account_tool, source_format='xml',
@@ -230,7 +277,7 @@ class LiveBackend(MockBackend):
                              if pending_question(q.model_dump(), 'document')] if previous else []
                     if retry:
                         topic = topic.model_copy(update={'questions': retry})
-                    if run.feedback:
+                    if run.feedback and not cards:
                         topic = topic.model_copy(update={'questions': [q + ' 추가 검토: ' + run.feedback[-1]
                                                                       for q in topic.questions]})
                     from fin_research.llm.agent_scope import CURRENT_AGENT
@@ -241,12 +288,17 @@ class LiveBackend(MockBackend):
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
                                             'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
                                                 if actor=='D' and i.code in CORRECTION_CODES and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
-                                            'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
+                                            'force_numeric': numeric_recheck(run, target.key, topic.id),
+                                            **(card_inputs(topic.id) if cards else {})}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
                     self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
             run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
             run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+            if cards:
+                from .facts import chunk_loader
+                local, shared = chunk_loader(target.key, self.root / target.key / 'data/processed/xml/dart'), chunk_loader(target.key)
+                register_cards(run, target.key, lambda chunk_id: local(chunk_id) or shared(chunk_id))
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """수집 자료(Guard ②)와 초안(Guard ③)의 숫자가 인용 근거 원문이나 사실 장부에 있는지 대조한다.

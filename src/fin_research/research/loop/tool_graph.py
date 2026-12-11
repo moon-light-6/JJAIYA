@@ -9,6 +9,7 @@ from typing import TypedDict
 from fin_research.progress import report_progress
 from fin_research.llm.budget import BudgetExceeded
 from fin_research.research.loop.executor import ResearchToolExecutor
+from fin_research.research.loop.findings import remap_card
 from fin_research.research.loop.planner import ResearchPlan, create_plan
 from fin_research.research.loop.router import ToolRoute, route_plan
 from fin_research.tools.financial_models import (
@@ -128,6 +129,8 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
         "component_status": components,
         "unsupported_items": plan.unsupported_items if plan else [],
         "document_summary": text if plan and (document.get("findings") or {}).get("status") == "draft" else "",
+        # 카드 형식 답변(number_mode='cards'): 근거 번호만 이 결과의 번호로 바꿔 그대로 넘긴다.
+        "card_answer": remap_card((document.get("findings") or {}).get("card_answer"), document_ids),
         "findings": {"status": "draft" if answered else "partial" if partial else "insufficient_evidence",
                      "answer": answer, "evidence_ids": cited, "limitations": limitations},
         "numeric_verification": "structured_inputs_checked" if state["facts"] else "not_performed",
@@ -139,7 +142,7 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
 def run_tool_research(question: str, context: FinancialContext, persist_directory: Path, *,
                       model=None, model_name=None, account_tool=None, search_function=None,
                       budget=None, max_rounds: int = 3, top_k: int = 5, progress=None, source_format="xml", xml_version=1,
-                      document_memory=None, plan_override=None) -> dict:
+                      document_memory=None, plan_override=None, answer_options=None) -> dict:
     """계획·라우팅·도구 실행·검증을 LangGraph로 수행하고 기존 문서 루프는 재사용한다."""
     if not question.strip() or len(question) > 10000 or not 1 <= max_rounds <= 5 or not 1 <= top_k <= 10:
         raise ValueError("질문과 최대 검색 횟수(1~5), top_k(1~10)를 확인하세요.")
@@ -157,7 +160,7 @@ def run_tool_research(question: str, context: FinancialContext, persist_director
         context, persist_directory, target, account_tool=account_tool, search_function=search_function,
         model=model, model_name=model_name, budget=budget, max_rounds=max_rounds, top_k=top_k, progress=progress,
         source_format=source_format, xml_version=xml_version,
-        document_memory=document_memory,
+        document_memory=document_memory, answer_options=answer_options,
     )
 
     def plan_node(state: ToolResearchState) -> dict:

@@ -116,7 +116,9 @@ def convert_result(question: str, result: dict, context: FinancialContext, prefi
             and all(components.get(k) in ("complete", "not_requested") for k in ("metrics", "ratios"))):
         document = result.get("document_research") or {}
         retry = (document.get("evaluation") or {}).get("next_query") or (result.get("plan") or {}).get("document_question") or question
-    return QuestionFinding(question=question, status=status, summary=summary, numbers=numbers,
+    from fin_research.research.loop.findings import remap_card
+    card = remap_card(result.get("card_answer"), mapping)
+    return QuestionFinding(question=question, status=status, summary=summary, numbers=numbers, card_answer=card,
         evidence_ids=list(dict.fromkeys([mapping[s] for s in cited] + [s.id for s in sources])), sources=sources,
         limitations=list(answer.get("limitations", [])), component_status=components,
         unsupported_items=result.get("unsupported_items", []),
@@ -286,6 +288,13 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                     record.status,record.retryable='partial',True
                     correction_indexes.add(record_index)
                     record.retry_question=record.question+' 원문을 근거로 다음 오류 문장을 정정하라: '+correction['text']+' / '+correction['detail']
+        # 카드 형식(Office number_mode='cards'): Guard 지적은 질문을 바꾸지 않고 답변 프롬프트의 별도 칸으로 넘긴다.
+        answer_format = inp.get("answer_format")
+        question_notes = inp.get("question_notes") or {}
+        for record_index in question_notes:
+            if 0 <= record_index < len(records) and records[record_index].task_kind != "numeric":
+                records[record_index].status, records[record_index].retryable = "partial", True
+                correction_indexes.add(record_index)
         if task_kind == "numeric" and inp.get("force_numeric"):
             for record in records:
                 if record.task_kind == "numeric":
@@ -326,6 +335,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                     override = {"status": "ready", "metrics": [], "ratios": [],
                                 "document_question": question, "reason": "숫자는 유지하고 설명만 조사"}
                 options = {"plan_override": override} if override is not None else {}
+                if answer_format == "cards" and old.task_kind != "numeric":
+                    options["answer_options"] = {"format": "cards", "notes": question_notes.get(index, []),
+                                                 "human_feedback": inp.get("human_feedback") or ""}
                 result = await asyncio.to_thread(run_loop, question, context, tools.persist_directory,
                     max_rounds=rounds, top_k=top_k, budget=budget, account_tool=account_tool, model=model,
                     search_function=sessions[key],
