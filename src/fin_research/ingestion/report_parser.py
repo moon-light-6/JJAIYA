@@ -37,6 +37,18 @@ CONSOLIDATED_NOTES = "consolidated_financial_statement_notes"
 UNESCAPED_AMPERSAND = re.compile(r"&(?!#\d+;|#x[0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9._-]*;)")
 BARE_LESS_THAN = re.compile(r"<(?!(?:/?[A-Za-z_][A-Za-z0-9_.:-]*\b|!--|!\[CDATA\[|\?))")
 INVALID_XML_CONTROL = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
+# OpenDART 사업보고서 XML에 실제로 쓰이는 태그 (2025년 사업보고서 30개 기업에서 확인)
+DART_TAGS = frozenset({
+    "A", "BODY", "COL", "COLGROUP", "COMPANY-NAME", "CORRECTION", "COVER", "COVER-TITLE", "DOCUMENT",
+    "DOCUMENT-NAME", "EXTRACTION", "FORMULA-VERSION", "IMAGE", "IMG", "IMG-CAPTION", "LIBRARY", "P", "PGBRK",
+    "SECTION-1", "SECTION-2", "SECTION-3", "SPAN", "SUMMARY", "TABLE", "TABLE-GROUP", "TBODY", "TD", "TE",
+    "TH", "THEAD", "TITLE", "TR", "TU",
+})
+# 본문의 <ACI 세미나>, <The Chase>처럼 태그 모양이지만 DART 태그가 아닌 꺾쇠
+NON_DART_TAG = re.compile(
+    r"<(?=/?[A-Za-z_][\w.:-]*)(?!/?(?:%s)(?![\w.:-]))"
+    % "|".join(sorted(map(re.escape, DART_TAGS), key=len, reverse=True))
+)
 
 
 class ReportParseError(Exception):
@@ -58,6 +70,14 @@ def normalize_xml_text(xml_text: str) -> tuple[str, dict[str, int]]:
         "escaped_bare_less_than": less_than_count,
         "removed_invalid_control_characters": control_count,
     }
+
+def escape_non_dart_tags(xml_text: str) -> tuple[str, int]:
+    """DART 태그가 아닌 꺾쇠를 글자(&lt;)로 바꾼다. 본문 표기는 '<ACI 세미나>' 그대로 남는다.
+
+    정상 문서에 쓰지 않고, 기본 정규화 후에도 파싱이 실패한 문서에만 적용한다.
+    """
+    return NON_DART_TAG.subn("&lt;", xml_text)
+
 
 # XML 요소의 텍스트를 공백 하나로 연결 | 표·제목용
 def compact_text(element: ElementTree.Element) -> str:
