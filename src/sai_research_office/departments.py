@@ -1,7 +1,7 @@
 """구성원의 실제 업무 산출물을 부서장 취합과 다음 부서 입력으로 연결한다."""
 from __future__ import annotations
 
-from .agents import AgentRuntime
+from .agents import AgentRuntime, ARTIFACT_RULE
 from .models import Issue, Verification
 from .retry_policy import selected_for_kind, NON_SEARCH_CODES
 
@@ -120,7 +120,12 @@ async def verifying(backend, run, final):
     result.issues.extend(audit_links(run))
     if run.request.agent_guard_enabled:
         base = material(run)
+        current = [r for r in run.department_reports
+                   if (r.get('revision'), r.get('round')) == (run.revision, run.research_round)]
         data = {**base, 'drafts': run.drafts if final else {},
+                # 지난 회차 보고는 재시도로 바뀌지 않는다. 이번 회차 보고와 나누어 옛 문구를 막지 않게 한다.
+                'department_reports': current,
+                'previous_round_reports': [r for r in base['department_reports'] if r not in current],
                 # 이번 회차 판정은 numeric_verification뿐이다. 재시도 중이면 run.verification은 이전 회차 결과다.
                 'verification': None,
                 'previous_round_verification': base['verification'],
@@ -137,7 +142,8 @@ async def verifying(backend, run, final):
                     '선택 설명 질문이 미완료라는 이유만으로 실제 오류라고 판정하지 않는다. '
                     '표 헤더·단위·열 의미를 확인하지 못하면 원문 오류로 단정하지 않고 기준 불명확으로 남긴다. '
                     'numeric_verification만 이번 회차 결과다. previous_round_verification과 human_feedback의 '
-                    '보완 요청은 이전 회차 기록이므로 이번 결과에 없는 오류를 issues로 옮기지 않는다.',
+                    '보완 요청은 이전 회차 기록이므로 이번 결과에 없는 오류를 issues로 옮기지 않는다. '
+                    'previous_round_reports도 이전 회차 기록이다. ' + ARTIFACT_RULE,
                 'required_research_topics':run.request.required_research_topics,
                 'required_verification_items':run.request.required_verification_items}
         review = await team.review('E', 'guard_report' if final else 'guard_collection', data)

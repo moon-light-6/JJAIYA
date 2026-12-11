@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from fin_research.research.state import Brief
 from .models import Issue, Verification, now
 from .departments import runtime_for
-from .agents import REVIEW_SCOPES
+from .agents import REVIEW_SCOPES, ARTIFACT_RULE
 from .retry_policy import normalize_issue
 
 
@@ -31,6 +31,20 @@ PYTHON_OWNED_CODES = frozenset({
 
 def python_owned(code: str) -> bool:
     return code in PYTHON_OWNED_CODES or code.startswith('verdict_')
+
+
+# 단계별로 이번 재시도가 고칠 수 있는 산출물. 다른 곳의 문제는 재시도해도 그대로라 막지 않는다.
+STAGE_ARTIFACT = {'plan': 'plan', 'collection': 'findings', 'report': 'draft'}
+# 코드가 E에게 넘기는 산출물이 아닌 입력의 이름. E가 artifact를 비워도 위치가 이 이름이면 입력으로 본다.
+INPUT_LOCATIONS = ('department_reports', 'previous_round_reports', 'previous_round_verification',
+                   'numeric_verification', 'human_feedback', 'source_cards')
+
+
+def fixable(issue: Issue, stage: str) -> bool:
+    """이 단계의 재시도가 고칠 수 있는 곳을 가리키는가. 판단할 수 없으면 고칠 수 있다고 본다(막는 쪽)."""
+    if issue.artifact:
+        return issue.artifact == STAGE_ARTIFACT.get(stage)
+    return not issue.location.strip().startswith(INPUT_LOCATIONS)
 
 
 def plan_checks(run) -> Verification:
@@ -77,7 +91,8 @@ async def inspect(backend, run, stage: str) -> Verification:
                     'C': '지정 공시의 재무 DB 계정 조회·재무비율 계산',
                     'D': 'DART 원문 및 XML 색인에서 주석·경영진 분석·감사의견 검색'},
                 'review_rule': '계획의 누락·모순·권한 위반만 issues에 기록한다. '
-                               '자료 수집은 승인 후 업무이므로 현재 원문과 수치가 없는 것을 오류로 기록하지 않는다.'})
+                               '자료 수집은 승인 후 업무이므로 현재 원문과 수치가 없는 것을 오류로 기록하지 않는다. '
+                               + ARTIFACT_RULE})
     else:
         result = await backend.verify(run, final=stage == 'report')
         from .service import audit_links
@@ -98,8 +113,8 @@ def record(run, stage, result, emit) -> list[Issue]:
     python_issues = list(result.issues)
     llm = result.details.get('guard_llm')
     llm_issues = [normalize_issue(run, Issue.model_validate(i), stage) for i in (llm or {}).get('issues', [])]
-    llm_issues = [i.model_copy(update={'severity': 'warning', 'retryable': False}) if python_owned(i.code) else i
-                  for i in llm_issues]
+    llm_issues = [i.model_copy(update={'severity': 'warning', 'retryable': False})
+                  if python_owned(i.code) or not fixable(i, stage) else i for i in llm_issues]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
     def blocks(issue):

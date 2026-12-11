@@ -195,3 +195,70 @@ def test_llm_semantic_error_still_blocks_collection(tmp_path, monkeypatch):
     collection = [g for g in state.guard_history if g['stage'] == 'collection']
     assert len(collection) == 2 and all(g['python']['passed'] and g['llm']['passed'] is False for g in collection)
     assert state.status == 'guard_failed'
+
+
+@pytest.mark.parametrize('stage,fields,blocks', [
+    ('collection', {'artifact': 'input'}, False),
+    ('collection', {'location': 'department_reports[C].speech'}, False),
+    ('collection', {'location': 'department_reports[C, round 1].worker_reports.speech'}, False),
+    ('collection', {'location': 'source_cards.S142'}, False),
+    ('collection', {'location': 'cashflow 제한사항'}, True),
+    ('collection', {'location': 'findings.risk'}, True),
+    ('collection', {'artifact': 'findings', 'location': 'department_reports[C].speech'}, True),
+    ('report', {'artifact': 'draft'}, True),
+    ('report', {'artifact': 'findings'}, False),
+    ('report', {'location': '수익성 / 확인하지 못한 내용'}, True),
+    ('plan', {'artifact': 'plan'}, True),
+    ('plan', {'artifact': 'draft'}, False),
+])
+def test_only_issues_on_this_stage_artifact_are_fixable(stage, fields, blocks):
+    from sai_research_office.guard import fixable
+    assert fixable(Issue(code='x', detail='합성', severity='blocking', **fields), stage) is blocks
+
+
+def test_llm_issue_on_previous_round_report_does_not_block(tmp_path, monkeypatch):
+    from sai_research_office.agents import AgentRuntime
+    seen = []
+    async def review(self, aid, phase, material):
+        seen.append((phase, material))
+        issues = []
+        if phase == 'guard_collection':
+            # 지난 회차 부서 발언의 옛 문구와, 이번 조사 결과의 실제 오류를 함께 낸다.
+            issues = [{'code':'old_speech','detail':'C의 1차 보고 문구가 원문과 다릅니다.','severity':'blocking',
+                       'location':'department_reports[C, round 1].worker_reports.speech'},
+                      {'code':'speech_only','detail':'발언 문구 문제','severity':'blocking','artifact':'input'}]
+        return {'speech':'합성 의미 검토','issues':issues,'questions':[],'evidence_ids':[]}
+    monkeypatch.setattr(AgentRuntime,'review',review)
+    # 첫 Python 검사를 실패시켜 2회차 재시도를 만든다.
+    service = OfficeService(RunStore(tmp_path), lambda mode: StaleError())
+    async def check():
+        state = await service.create(request())
+        service.decide(state.run_id,'plan',Decision(actor='사람',approve=True))
+        return await service.advance(state.run_id)
+    state = asyncio.run(check())
+    collection = [g for g in state.guard_history if g['stage'] == 'collection']
+    assert collection[1]['passed'] and collection[1]['llm']['passed']
+    assert {i['severity'] for i in collection[1]['llm']['review']['issues']} == {'warning'}
+    assert state.status == 'awaiting_final_approval', state.error
+    # 재시도 입력에서 지난 회차 부서 보고는 따로 넘어간다.
+    retry = [m for phase, m in seen if phase == 'guard_collection'][1]
+    assert retry['department_reports'] and all(
+        (r['revision'], r['round']) == (state.revision, collection[1]['round']) for r in retry['department_reports'])
+    assert retry['previous_round_reports'] and all(
+        r['round'] != collection[1]['round'] for r in retry['previous_round_reports'])
+    assert 'artifact' in retry['review_rule']
+
+
+def test_llm_issue_on_findings_still_blocks(tmp_path, monkeypatch):
+    from sai_research_office.agents import AgentRuntime
+    async def review(self, aid, phase, material):
+        issues = [{'code':'cause_unsupported','detail':'원인 설명이 근거와 다릅니다.','severity':'blocking',
+                   'artifact':'findings','location':'findings.cashflow'}] if phase == 'guard_collection' else []
+        return {'speech':'합성 의미 검토','issues':issues,'questions':[],'evidence_ids':[]}
+    monkeypatch.setattr(AgentRuntime,'review',review)
+    service = OfficeService(RunStore(tmp_path))
+    async def check():
+        state = await service.create(request())
+        service.decide(state.run_id,'plan',Decision(actor='사람',approve=True))
+        return await service.advance(state.run_id)
+    assert asyncio.run(check()).status == 'guard_failed'

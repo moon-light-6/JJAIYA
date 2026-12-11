@@ -97,6 +97,13 @@ REVIEW_SCOPES = {
 }
 
 
+# 세 Guard 공통: 막음은 이번 단계 재시도가 고칠 수 있는 산출물에만 쓴다. 최종 판정은 guard.record가 한다.
+ARTIFACT_RULE = ('이슈마다 artifact를 적는다. 이번 단계가 고칠 수 있는 산출물(계획 plan / 조사 결과 findings / '
+                 '초안 draft)의 문제만 blocking이다. 원문·부서 보고·사람 피드백·이전 회차 기록에서만 보이는 문제는 '
+                 '재시도로 고칠 수 없으므로 artifact=input, warning으로 적는다. 그 문제가 이번 산출물에 남아 있으면 '
+                 '그 산출물을 artifact로 적는다.')
+
+
 class AgentRuntime:
     """모의와 실제 모드 모두 같은 조직 엔진을 통과한다. 실제 모드만 모델을 호출한다."""
     def __init__(self, run: OfficeRun, emit, budget=None):

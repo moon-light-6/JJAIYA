@@ -95,6 +95,10 @@ class Issue(Contract):
     category: Literal['unspecified','actual_error','missing_data','unsupported','unclear_basis','review_required'] = 'unspecified'
     subject: str = ''
     location: str = ''
+    # E가 문제를 찾은 곳. 이번 단계 재시도가 고칠 수 있는 산출물이 아니면 막지 않는다(guard.record).
+    artifact: Literal['', 'plan', 'findings', 'draft', 'input'] = Field('', description=(
+        '문제가 있는 곳: plan 계획, findings 조사 결과·수치 장부, draft 보고서 초안, '
+        'input 원문·부서 보고·사람 피드백·이전 회차 기록처럼 이번 산출물이 아닌 입력'))
 
 
 class Verification(Contract):
