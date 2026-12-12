@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "execution_mode": "live",
+  "snapshot_sha256": "d6c10b9f27d0905d22b84d0f535d84f410b5d3d0d1fc306604650108f30e82e5",
+  "code_sha256": "bf6fbea2f0c4cfaf3f3ba6096ec09ce397f655dd2d39acbb66a41e05505459c6",
+  "models": {
+    "gpt": {
+      "model_key": "large",
+      "provider": "openai",
+      "model_id": "gpt-4.1",
+      "temperature": 0.0,
+      "max_tokens": 4096,
+      "timeout": 120,
+      "sdk_max_retries": 0
+    },
+    "claude": {
+      "model_key": "claude",
+      "provider": "anthropic",
+      "model_id": "claude-haiku-5-5",
+      "temperature": "공급자 기본값(지정 미지원)",
+      "max_tokens": 4096,
+      "timeout": 120,
+      "sdk_max_retries": 0
+    },
+    "gemini": {
+      "model_key": "gemini",
+      "provider": "google",
+      "model_id": "gemini-3.5-flash-lite",
+      "temperature": 0.0,
+      "max_tokens": 4096,
+      "timeout": 120,
+      "sdk_max_retries": 0
+    },
+    "deepseek": {
+      "model_key": "deepseek",
+      "provider": "deepseek",
+      "model_id": "deepseek-flash",
+      "temperature": 0.0,
+      "max_tokens": 4096,
+      "timeout": 120,
+      "sdk_max_retries": 0
+    }
+  },
+  "common_options": {
+    "temperature": 0.0,
+    "max_tokens": 4096,
+    "timeout": 120,
+    "max_retries": 0
+  },
+  "seed": 42,
+  "comparison": "고정된 저장 근거 기반 Office 재생, GPT는 5명 모두 같은 large 모델",
+  "limitations": "저장된 근거 조각만 사용하며 전체 공시·전체 DB 또는 실제 Chroma 검색 평가가 아니다.",
+  "trials": [
+    {
+      "model": "gemini",
+      "repeat": 1,
+      "run_id": "89aed759100c4a5b8556583aba633ec7",
+      "wall_active_seconds": 17.99294430000009,
+      "plan_status": "awaiting_plan_approval"
+    },
+    {
+      "model": "deepseek",
+      "repeat": 1,
+      "run_id": "08bad3b860c64fffbc4c60633fa1540f",
+      "wall_active_seconds": 215.01671190000343,
+      "plan_status": "guard_failed"
+    },
+    {
+      "model": "claude",
+      "repeat": 1,
+      "run_id": "16228cd8c024496497c16888fc580989",
+      "wall_active_seconds": 133.6845555999971,
+      "plan_status": "guard_failed"
+    },
+    {
+      "model": "gpt",
+      "repeat": 1,
+      "run_id": "460d0a6d8b3f400eb66cd430704eb89e",
+      "wall_active_seconds": 37.25164560000121,
+      "plan_status": "awaiting_plan_approval"
+    }
+  ]
+}

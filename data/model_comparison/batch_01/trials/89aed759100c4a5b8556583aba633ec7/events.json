@@ -1,0 +1,1003 @@
+[
+  {
+    "seq": 1,
+    "created_at": "2026-12-10T09:55:39.537998+00:00",
+    "kind": "request_received",
+    "revision": 1,
+    "mode": "live",
+    "target_keys": [
+      "00838005_2025_consolidated_20260323001543"
+    ]
+  },
+  {
+    "seq": 2,
+    "created_at": "2026-12-10T09:55:39.553700+00:00",
+    "kind": "meeting",
+    "revision": 1,
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:0",
+    "stage": "planning",
+    "participants": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E"
+    ],
+    "record_type": "system_agenda",
+    "detail": "요청·기업·기간·기준과 부서별 업무를 확인합니다."
+  },
+  {
+    "seq": 3,
+    "created_at": "2026-12-10T09:55:39.576362+00:00",
+    "kind": "task_started",
+    "revision": 1,
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:a1",
+    "department": "planning",
+    "actor": "B",
+    "assignees": [],
+    "work": "조사 범위·질문·업무 계획",
+    "execution_type": "department_model_and_tools"
+  },
+  {
+    "seq": 4,
+    "created_at": "2026-12-10T09:55:39.577805+00:00",
+    "kind": "meeting_started",
+    "revision": 1,
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "phase": "planning",
+    "participants": [
+      "B",
+      "D",
+      "C",
+      "E",
+      "F"
+    ],
+    "human_manager": "A"
+  },
+  {
+    "seq": 5,
+    "created_at": "2026-12-10T09:55:39.589304+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "D",
+    "phase": "meeting"
+  },
+  {
+    "seq": 6,
+    "created_at": "2026-12-10T09:55:43.433297+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "D",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\n  \"speech\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해 주석, 감사 의견, 경영진 분석 등 설명 문서를 검색할 계획입니다. 현재는 자료 수집 전 계획 단계이므로 원문 확보 전 상태입니다.\",\n  \"questions\": [],\n  \"evidence_ids\": []\n}",
+    "usage": {
+      "input_tokens": 1100,
+      "output_tokens": 78,
+      "total_tokens": 1178,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 1,
+      "input_tokens": 1100,
+      "output_tokens": 78,
+      "total_tokens": 1178,
+      "elapsed_sec": 3.88,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 7,
+    "created_at": "2026-12-10T09:55:43.449389+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "D",
+    "department": "research",
+    "phase": "meeting",
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "message": {
+      "speech": "서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해 주석, 감사 의견, 경영진 분석 등 설명 문서를 검색할 계획입니다. 현재는 자료 수집 전 계획 단계이므로 원문 확보 전 상태입니다.",
+      "questions": [],
+      "evidence_ids": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 8,
+    "created_at": "2026-12-10T09:55:43.449389+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "D",
+    "phase": "meeting"
+  },
+  {
+    "seq": 9,
+    "created_at": "2026-12-10T09:55:43.465089+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "B",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 10,
+    "created_at": "2026-12-10T09:55:45.313311+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "B",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\n  \"speech\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태를 파악하기 위해, 조사 범위와 검증 기준을 설계하겠습니다. 현재는 자료 수집 전 계획 단계이므로 관련 공시 원문을 바탕으로 매출액, 영업이익률, 부채비율 등의 지표를 어떤 범위로 조사할지 구체화할 예정입니다.\",\n  \"questions\": [],\n  \"evidence_ids\": []\n}",
+    "usage": {
+      "input_tokens": 1188,
+      "output_tokens": 102,
+      "total_tokens": 1290,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 2,
+      "input_tokens": 2288,
+      "output_tokens": 180,
+      "total_tokens": 2468,
+      "elapsed_sec": 5.75,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 11,
+    "created_at": "2026-12-10T09:55:45.329169+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "B",
+    "department": "planning",
+    "phase": "meeting_summary",
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "message": {
+      "speech": "서진시스템의 2025년 연결 기준 수익성과 재무 상태를 파악하기 위해, 조사 범위와 검증 기준을 설계하겠습니다. 현재는 자료 수집 전 계획 단계이므로 관련 공시 원문을 바탕으로 매출액, 영업이익률, 부채비율 등의 지표를 어떤 범위로 조사할지 구체화할 예정입니다.",
+      "questions": [],
+      "evidence_ids": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 12,
+    "created_at": "2026-12-10T09:55:45.344728+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "B",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 13,
+    "created_at": "2026-12-10T09:55:45.344728+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "C",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 14,
+    "created_at": "2026-12-10T09:55:47.160109+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "C",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\"speech\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해, SQL 조회 대상이 될 재무제표 항목과 산출해야 할 재무비율 지표의 범위를 검토하겠습니다. 현재는 자료 수집 전 계획 단계이므로, 필요한 재무 항목이 확정되면 데이터베이스에서 정확한 수치를 조회하여 계산 근거와 함께 보고할 수 있도록 준비하겠습니다.\", \"questions\": [], \"evidence_ids\": []}",
+    "usage": {
+      "input_tokens": 1359,
+      "output_tokens": 104,
+      "total_tokens": 1463,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 3,
+      "input_tokens": 3647,
+      "output_tokens": 284,
+      "total_tokens": 3931,
+      "elapsed_sec": 7.61,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 15,
+    "created_at": "2026-12-10T09:55:47.175784+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "C",
+    "department": "research",
+    "phase": "meeting_summary",
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "message": {
+      "speech": "서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해, SQL 조회 대상이 될 재무제표 항목과 산출해야 할 재무비율 지표의 범위를 검토하겠습니다. 현재는 자료 수집 전 계획 단계이므로, 필요한 재무 항목이 확정되면 데이터베이스에서 정확한 수치를 조회하여 계산 근거와 함께 보고할 수 있도록 준비하겠습니다.",
+      "questions": [],
+      "evidence_ids": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 16,
+    "created_at": "2026-12-10T09:55:47.194475+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "C",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 17,
+    "created_at": "2026-12-10T09:55:47.200504+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "E",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 18,
+    "created_at": "2026-12-10T09:55:48.816073+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "E",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\n  \"speech\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위한 계획 단계입니다. 검증 담당자로서 향후 수집될 데이터와 계산 결과에 대해 Python 수치 검증과 LLM 의미 검토를 수행할 준비가 되었습니다. 자료 수집이 시작되면 정확한 검증 기준을 적용하겠습니다.\",\n  \"questions\": [],\n  \"evidence_ids\": []\n}",
+    "usage": {
+      "input_tokens": 1405,
+      "output_tokens": 97,
+      "total_tokens": 1502,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 4,
+      "input_tokens": 5052,
+      "output_tokens": 381,
+      "total_tokens": 5433,
+      "elapsed_sec": 9.27,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 1,
+          "input_tokens": 1405,
+          "output_tokens": 97
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 19,
+    "created_at": "2026-12-10T09:55:48.849478+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "E",
+    "department": "verification",
+    "phase": "meeting_summary",
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "message": {
+      "speech": "서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위한 계획 단계입니다. 검증 담당자로서 향후 수집될 데이터와 계산 결과에 대해 Python 수치 검증과 LLM 의미 검토를 수행할 준비가 되었습니다. 자료 수집이 시작되면 정확한 검증 기준을 적용하겠습니다.",
+      "questions": [],
+      "evidence_ids": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 20,
+    "created_at": "2026-12-10T09:55:48.849478+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "E",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 21,
+    "created_at": "2026-12-10T09:55:48.863515+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "F",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 22,
+    "created_at": "2026-12-10T09:55:50.512631+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "F",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\n  \"speech\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위한 계획 단계입니다. 작성·편집 담당자로서, 향후 수집될 조사 자료와 검증 결과를 바탕으로 출처가 명확한 보고서를 작성하고 결론 및 한계를 정리할 준비를 하겠습니다.\",\n  \"questions\": [],\n  \"evidence_ids\": []\n}",
+    "usage": {
+      "input_tokens": 1494,
+      "output_tokens": 88,
+      "total_tokens": 1582,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 5,
+      "input_tokens": 6546,
+      "output_tokens": 469,
+      "total_tokens": 7015,
+      "elapsed_sec": 10.95,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 1,
+          "input_tokens": 1405,
+          "output_tokens": 97
+        },
+        "F.office_agent": {
+          "calls": 1,
+          "input_tokens": 1494,
+          "output_tokens": 88
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 23,
+    "created_at": "2026-12-10T09:55:50.528370+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "F",
+    "department": "writing",
+    "phase": "meeting_summary",
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "message": {
+      "speech": "서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위한 계획 단계입니다. 작성·편집 담당자로서, 향후 수집될 조사 자료와 검증 결과를 바탕으로 출처가 명확한 보고서를 작성하고 결론 및 한계를 정리할 준비를 하겠습니다.",
+      "questions": [],
+      "evidence_ids": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 24,
+    "created_at": "2026-12-10T09:55:50.544060+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "F",
+    "phase": "meeting_summary"
+  },
+  {
+    "seq": 25,
+    "created_at": "2026-12-10T09:55:50.551214+00:00",
+    "kind": "meeting_completed",
+    "revision": 1,
+    "meeting_id": "89aed759100c4a5b8556583aba633ec7:r1:planning:1",
+    "phase": "planning",
+    "speakers": [
+      "D",
+      "B",
+      "C",
+      "E",
+      "F"
+    ]
+  },
+  {
+    "seq": 26,
+    "created_at": "2026-12-10T09:55:50.559748+00:00",
+    "kind": "agent_task_started",
+    "revision": 1,
+    "agent_id": "B",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:select_scope:B:1",
+    "department": "planning"
+  },
+  {
+    "seq": 27,
+    "created_at": "2026-12-10T09:55:52.631756+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "B",
+    "role": "clarify",
+    "model_key": "gemini",
+    "text": "{\n  \"description\": \"LLM 추출 결과 (검증 전 원본).\",\n  \"properties\": {\n    \"company_mentions\": [\n      \"서진시스템\"\n    ],\n    \"explicit_years\": [\n      2025\n    ],\n    \"recent_n_years\": null,\n    \"focus\": [\n      \"수익성\",\n      \"재무 상태\"\n    ],\n    \"scopes\": [\n      \"consolidated\"\n    ],\n    \"only_subtopics\": []\n  },\n  \"required\": [\n    \"company_mentions\",\n    \"explicit_years\",\n    \"recent_n_years\",\n    \"focus\"\n  ],\n  \"title\": \"ClarifyExtraction\",\n  \"type\": \"object\"\n}",
+    "usage": {
+      "input_tokens": 1933,
+      "output_tokens": 180,
+      "total_tokens": 2113,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 6,
+      "input_tokens": 8479,
+      "output_tokens": 649,
+      "total_tokens": 9128,
+      "elapsed_sec": 13.08,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 1,
+          "input_tokens": 1405,
+          "output_tokens": 97
+        },
+        "F.office_agent": {
+          "calls": 1,
+          "input_tokens": 1494,
+          "output_tokens": 88
+        },
+        "B.clarify": {
+          "calls": 1,
+          "input_tokens": 1933,
+          "output_tokens": 180
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 28,
+    "created_at": "2026-12-10T09:55:52.654484+00:00",
+    "kind": "model_parse_error",
+    "agent_id": "B",
+    "schema": "ClarifyExtraction",
+    "attempt": 1,
+    "retry": true
+  },
+  {
+    "seq": 29,
+    "created_at": "2026-12-10T09:55:53.457450+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "B",
+    "role": "clarify",
+    "model_key": "gemini",
+    "text": "{\n  \"company_mentions\": [\n    \"서진시스템\"\n  ],\n  \"explicit_years\": [\n    2025\n  ],\n  \"recent_n_years\": null,\n  \"focus\": [\n    \"수익성\",\n    \"재무 상태\"\n  ],\n  \"scopes\": [\n    \"consolidated\"\n  ],\n  \"only_subtopics\": []\n}",
+    "usage": {
+      "input_tokens": 2185,
+      "output_tokens": 97,
+      "total_tokens": 2282,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 7,
+      "input_tokens": 10664,
+      "output_tokens": 746,
+      "total_tokens": 11410,
+      "elapsed_sec": 13.91,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 1,
+          "input_tokens": 1405,
+          "output_tokens": 97
+        },
+        "F.office_agent": {
+          "calls": 1,
+          "input_tokens": 1494,
+          "output_tokens": 88
+        },
+        "B.clarify": {
+          "calls": 2,
+          "input_tokens": 4118,
+          "output_tokens": 277
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 30,
+    "created_at": "2026-12-10T09:55:53.473236+00:00",
+    "kind": "agent_task_completed",
+    "revision": 1,
+    "agent_id": "B",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:select_scope:B:1",
+    "department": "planning"
+  },
+  {
+    "seq": 31,
+    "created_at": "2026-12-10T09:55:53.473236+00:00",
+    "kind": "agent_task_started",
+    "revision": 1,
+    "agent_id": "B",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:build_plan:B:2",
+    "department": "planning"
+  },
+  {
+    "seq": 32,
+    "created_at": "2026-12-10T09:55:55.686074+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "B",
+    "role": "brief",
+    "model_key": "gemini",
+    "text": "{\n  \"objective\": \"서진시스템의 2025년 연결 기준 수익성과 재무 상태를 집중 분석한다.\",\n  \"subtopics\": [\n    {\n      \"id\": \"profitability\",\n      \"questions\": [\n        \"서진시스템의 2025년 연결 기준 매출액과 영업이익 변동의 주요 원인은 무엇인가?\",\n        \"서진시스템의 2025년 연결 기준 당기순이익 및 수익성 지표에 영향을 미친 주요 요인은 무엇인가?\"\n      ],\n      \"metrics\": []\n    },\n    {\n      \"id\": \"stability\",\n      \"questions\": [\n        \"서진시스템의 2025년 연결 기준 부채비율과 유동비율 변동에 영향을 미친 주요 재무 구조 변화는 무엇인가?\",\n        \"서진시스템의 2025년 연결 기준 차입금 구조와 자본총계 변동의 주요 원인은 무엇인가?\"\n      ],\n      \"metrics\": []\n    },\n    {\n      \"id\": \"cashflow\",\n      \"questions\": [\n        \"서진시스템의 2025년 연결 기준 영업활동현금흐름의 증감 원인은 무엇인가?\",\n        \"서진시스템의 2025년 연결 기준 투자활동현금흐름과 재무활동현금흐름의 주요 자금 유출입 내역은 무엇인가?\"\n      ],\n      \"metrics\": []\n    },\n    {\n      \"id\": \"risk\",\n      \"questions\": [\n        \"서진시스템의 2025년 연결 기준 감사보고서상 감사의견과 주요 감사사항은 무엇인가?\",\n        \"서진시스템의 2025년 연결 기준 우발채무, 소송, 지급보증 및 담보제공 내역은 무엇인가?\"\n      ],\n      \"metrics\": []\n    }\n  ]\n}",
+    "usage": {
+      "input_tokens": 3775,
+      "output_tokens": 434,
+      "total_tokens": 4209,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 8,
+      "input_tokens": 14439,
+      "output_tokens": 1180,
+      "total_tokens": 15619,
+      "elapsed_sec": 16.12,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 1,
+          "input_tokens": 1405,
+          "output_tokens": 97
+        },
+        "F.office_agent": {
+          "calls": 1,
+          "input_tokens": 1494,
+          "output_tokens": 88
+        },
+        "B.clarify": {
+          "calls": 2,
+          "input_tokens": 4118,
+          "output_tokens": 277
+        },
+        "B.brief": {
+          "calls": 1,
+          "input_tokens": 3775,
+          "output_tokens": 434
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 33,
+    "created_at": "2026-12-10T09:55:55.702081+00:00",
+    "kind": "agent_task_completed",
+    "revision": 1,
+    "agent_id": "B",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:build_plan:B:2",
+    "department": "planning"
+  },
+  {
+    "seq": 34,
+    "created_at": "2026-12-10T09:55:55.717789+00:00",
+    "kind": "task_completed",
+    "revision": 1,
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:a1",
+    "department": "planning",
+    "work": "조사 범위·질문·업무 계획"
+  },
+  {
+    "seq": 35,
+    "created_at": "2026-12-10T09:55:55.717789+00:00",
+    "kind": "task_started",
+    "revision": 1,
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:a2",
+    "department": "verification",
+    "actor": "E",
+    "assignees": [],
+    "work": "Agent Guard: plan",
+    "execution_type": "department_model_and_tools"
+  },
+  {
+    "seq": 36,
+    "created_at": "2026-12-10T09:55:55.733545+00:00",
+    "kind": "agent_task_started",
+    "revision": 1,
+    "agent_id": "E",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:guard_plan:E:1",
+    "department": "verification"
+  },
+  {
+    "seq": 37,
+    "created_at": "2026-12-10T09:55:55.749294+00:00",
+    "kind": "agent_turn_started",
+    "revision": 1,
+    "agent_id": "E",
+    "phase": "guard_plan"
+  },
+  {
+    "seq": 38,
+    "created_at": "2026-12-10T09:55:57.458979+00:00",
+    "kind": "agent_model_output",
+    "revision": 1,
+    "agent_id": "E",
+    "role": "office_agent",
+    "model_key": "gemini",
+    "text": "{\n  \"speech\": \"검증 담당자 E입니다. 현재 단계는 자료 수집 전 계획 단계이므로, 수집된 재무 데이터나 원문이 아직 존재하지 않는 것은 정상입니다. 수립된 계획을 검토한 결과, 서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해 수익성, 재무 안정성, 현금흐름, 리스크 영역의 핵심 지표와 질문이 적절히 반영되어 있음을 확인하였습니다. 사람 매니저의 계획 승인 이후 본격적인 데이터 수집 및 검증 절차가 진행되기를 기대합니다.\",\n  \"questions\": [],\n  \"evidence_ids\": [],\n  \"issues\": []\n}",
+    "usage": {
+      "input_tokens": 3082,
+      "output_tokens": 154,
+      "total_tokens": 3236,
+      "input_token_details": {
+        "cache_read": 0
+      }
+    },
+    "origin": "llm",
+    "usage_snapshot": {
+      "calls": 9,
+      "input_tokens": 17521,
+      "output_tokens": 1334,
+      "total_tokens": 18855,
+      "elapsed_sec": 17.91,
+      "by_role": {
+        "D.office_agent": {
+          "calls": 1,
+          "input_tokens": 1100,
+          "output_tokens": 78
+        },
+        "B.office_agent": {
+          "calls": 1,
+          "input_tokens": 1188,
+          "output_tokens": 102
+        },
+        "C.office_agent": {
+          "calls": 1,
+          "input_tokens": 1359,
+          "output_tokens": 104
+        },
+        "E.office_agent": {
+          "calls": 2,
+          "input_tokens": 4487,
+          "output_tokens": 251
+        },
+        "F.office_agent": {
+          "calls": 1,
+          "input_tokens": 1494,
+          "output_tokens": 88
+        },
+        "B.clarify": {
+          "calls": 2,
+          "input_tokens": 4118,
+          "output_tokens": 277
+        },
+        "B.brief": {
+          "calls": 1,
+          "input_tokens": 3775,
+          "output_tokens": 434
+        }
+      },
+      "limits": {
+        "max_llm_calls": 200,
+        "max_total_tokens": 1200000,
+        "max_seconds": 1800.0
+      }
+    }
+  },
+  {
+    "seq": 39,
+    "created_at": "2026-12-10T09:55:57.474015+00:00",
+    "kind": "agent_message",
+    "revision": 1,
+    "agent_id": "E",
+    "department": "verification",
+    "phase": "guard_plan",
+    "meeting_id": null,
+    "message": {
+      "speech": "검증 담당자 E입니다. 현재 단계는 자료 수집 전 계획 단계이므로, 수집된 재무 데이터나 원문이 아직 존재하지 않는 것은 정상입니다. 수립된 계획을 검토한 결과, 서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해 수익성, 재무 안정성, 현금흐름, 리스크 영역의 핵심 지표와 질문이 적절히 반영되어 있음을 확인하였습니다. 사람 매니저의 계획 승인 이후 본격적인 데이터 수집 및 검증 절차가 진행되기를 기대합니다.",
+      "questions": [],
+      "evidence_ids": [],
+      "issues": []
+    },
+    "origin": "llm"
+  },
+  {
+    "seq": 40,
+    "created_at": "2026-12-10T09:55:57.489719+00:00",
+    "kind": "agent_turn_completed",
+    "revision": 1,
+    "agent_id": "E",
+    "phase": "guard_plan"
+  },
+  {
+    "seq": 41,
+    "created_at": "2026-12-10T09:55:57.505414+00:00",
+    "kind": "agent_task_completed",
+    "revision": 1,
+    "agent_id": "E",
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:guard_plan:E:1",
+    "department": "verification"
+  },
+  {
+    "seq": 42,
+    "created_at": "2026-12-10T09:55:57.505414+00:00",
+    "kind": "task_completed",
+    "revision": 1,
+    "task_id": "89aed759100c4a5b8556583aba633ec7:r1:a2",
+    "department": "verification",
+    "work": "Agent Guard: plan"
+  },
+  {
+    "seq": 43,
+    "created_at": "2026-12-10T09:55:57.521162+00:00",
+    "kind": "guard_checked",
+    "revision": 1,
+    "stage": "plan",
+    "attempt": 1,
+    "passed": true,
+    "python": {
+      "passed": true,
+      "issues": []
+    },
+    "llm": {
+      "enabled": true,
+      "executed": true,
+      "passed": true,
+      "reviewer": "E",
+      "origin": "llm",
+      "review": {
+        "speech": "검증 담당자 E입니다. 현재 단계는 자료 수집 전 계획 단계이므로, 수집된 재무 데이터나 원문이 아직 존재하지 않는 것은 정상입니다. 수립된 계획을 검토한 결과, 서진시스템의 2025년 연결 기준 수익성과 재무 상태 조사를 위해 수익성, 재무 안정성, 현금흐름, 리스크 영역의 핵심 지표와 질문이 적절히 반영되어 있음을 확인하였습니다. 사람 매니저의 계획 승인 이후 본격적인 데이터 수집 및 검증 절차가 진행되기를 기대합니다.",
+        "questions": [],
+        "evidence_ids": [],
+        "issues": []
+      }
+    },
+    "artifact_sha256": "d4d577fdc264a268399bbfc3424457e091023d2dd7fdd50e876d305a11ec23d0"
+  },
+  {
+    "seq": 44,
+    "created_at": "2026-12-10T09:55:57.521162+00:00",
+    "kind": "approval_requested",
+    "revision": 1,
+    "stage": "plan",
+    "actor": "A",
+    "plans": {
+      "00838005_2025_consolidated_20260323001543": {
+        "company": "서진시스템",
+        "corp_code": "00838005",
+        "years": [
+          2025
+        ],
+        "scope": "consolidated",
+        "objective": "서진시스템의 2025년 연결 기준 수익성과 재무 상태를 집중 분석한다.",
+        "subtopics": [
+          {
+            "id": "profitability",
+            "title": "수익성",
+            "questions": [
+              "서진시스템의 2025년 연결 기준 매출액과 영업이익 변동의 주요 원인은 무엇인가?",
+              "서진시스템의 2025년 연결 기준 당기순이익 및 수익성 지표에 영향을 미친 주요 요인은 무엇인가?"
+            ],
+            "metrics": [
+              "매출액",
+              "영업이익",
+              "영업이익률",
+              "당기순이익"
+            ],
+            "fixed_questions": false,
+            "db_items": [
+              "revenue",
+              "operating_profit",
+              "net_income"
+            ],
+            "db_ratios": [
+              "operating_margin",
+              "roe"
+            ]
+          },
+          {
+            "id": "stability",
+            "title": "재무 안정성",
+            "questions": [
+              "서진시스템의 2025년 연결 기준 부채비율과 유동비율 변동에 영향을 미친 주요 재무 구조 변화는 무엇인가?",
+              "서진시스템의 2025년 연결 기준 차입금 구조와 자본총계 변동의 주요 원인은 무엇인가?"
+            ],
+            "metrics": [
+              "부채비율",
+              "유동비율",
+              "자본총계",
+              "차입금"
+            ],
+            "fixed_questions": false,
+            "db_items": [
+              "total_assets",
+              "total_liabilities",
+              "total_equity",
+              "current_assets",
+              "current_liabilities"
+            ],
+            "db_ratios": [
+              "debt_ratio",
+              "current_ratio"
+            ]
+          },
+          {
+            "id": "cashflow",
+            "title": "현금흐름",
+            "questions": [
+              "서진시스템의 2025년 연결 기준 영업활동현금흐름의 증감 원인은 무엇인가?",
+              "서진시스템의 2025년 연결 기준 투자활동현금흐름과 재무활동현금흐름의 주요 자금 유출입 내역은 무엇인가?"
+            ],
+            "metrics": [
+              "영업활동현금흐름",
+              "투자활동현금흐름",
+              "재무활동현금흐름",
+              "현금및현금성자산"
+            ],
+            "fixed_questions": false,
+            "db_items": [
+              "operating_cash_flow",
+              "investing_cash_flow",
+              "financing_cash_flow",
+              "cash_and_equivalents"
+            ],
+            "db_ratios": []
+          },
+          {
+            "id": "risk",
+            "title": "리스크",
+            "questions": [
+              "서진시스템의 2025년 연결재무제표 주석에서 우발채무 및 약정사항으로 공시된 소송사건의 건수와 소송가액은 얼마인가?",
+              "서진시스템의 2025년 연결재무제표 주석에 공시된 지급보증과 담보로 제공한 자산의 내용은 무엇인가?",
+              "서진시스템의 2025년 연결 기준 감사의견과 핵심감사사항은 무엇인가?"
+            ],
+            "metrics": [
+              "감사의견",
+              "우발채무",
+              "소송",
+              "지급보증",
+              "담보제공"
+            ],
+            "fixed_questions": true,
+            "db_items": [],
+            "db_ratios": []
+          }
+        ],
+        "focus": [
+          "서진시스템의 2025년 연결 기준 수익성과 재무 상태를 조사해줘."
+        ],
+        "notes": []
+      }
+    }
+  }
+]
