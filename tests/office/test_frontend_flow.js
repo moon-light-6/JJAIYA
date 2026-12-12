@@ -86,8 +86,8 @@ function loadOfficeApp(options = {}) {
   });
   const document = {
     getElementById: element,
-    createElement: tag => new Element(tag),
-    createElementNS: (namespace, tag) => new Element(tag),
+    createElement: tag => { const node = new Element(tag); node.tagName = tag.toUpperCase(); return node; },
+    createElementNS: (namespace, tag) => { const node = new Element(tag); node.tagName = tag.toUpperCase(); return node; },
     querySelectorAll(selector) {
       if (selector === 'img[data-icon]') return [];
       if (selector === '.quick-card') return quickCards;
@@ -135,13 +135,14 @@ function loadOfficeApp(options = {}) {
       return {ok: true, status: 202, json: async () => ({run_id: createdRun.run_id, accepted: true})};
     }
     if (url.includes('/report?final=')) {
-      if (config.reportFailure) return {ok: false, status: 409, text: async () => 'report unavailable'};
+      if (config.reportFailure || createdRun?.status === 'needs_revision') return {ok: false, status: 409, text: async () => 'report unavailable'};
       return {ok: true, status: 200, text: async () => config.reportText || '# Stored report draft'};
     }
     if (options.method === 'POST' && url.endsWith('/decisions/final')) {
       if (config.finalDecisionFailure) return {ok: false, status: 409, json: async () => ({detail: 'final decision failed'})};
       const payload = JSON.parse(options.body);
-      createdRun.status = 'completed';
+      createdRun.status = payload.approve ? 'completed' : 'needs_revision';
+      if (!payload.approve) { createdRun.report = ''; createdRun.verification = null; }
       createdRun.decisions = {...createdRun.decisions, [payload.decision_id]: {stage: 'final', ...payload}};
       return {ok: true, status: 200, json: async () => createdRun};
     }
@@ -729,7 +730,8 @@ test('final approval uses the stored draft and actual final decision contract wi
   element('review-final-button').listeners.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.some(call => call.url.endsWith('/report?final=false')), true);
-  assert.equal(element('final-report-content').textContent, '# Stored report draft');
+  assert.equal(treeText(element('final-report-content')).trim(), 'Stored report draft');
+  assert.equal(element('final-review-state').textContent, '검증 이슈 확인 및 인지가 필요합니다.');
   assert.equal(element('approve-final').disabled, true);
   element('final-acknowledge').checked = true;
   element('final-acknowledge').listeners.change();
@@ -747,7 +749,92 @@ test('final approval uses the stored draft and actual final decision contract wi
   assert.equal(typeof payload.decision_id, 'string');
   assert.equal(getRun().status, 'completed');
   assert.equal(calls.some(call => call.url.endsWith('/report?final=true')), true);
+  assert.match(treeText(element('final-report-approval')), /최종 승인 완료/);
   assert.equal(element('final-review-state').textContent, '완료 상태 · 최종 보고서');
+});
+
+test('final Markdown renders safe document blocks, source anchors, outline, and linked Guard summary', async () => {
+  const target = {company: '한빛전자', corp_code: '00123456', fiscal_year: 2025, scope: 'consolidated', rcept_no: '20260312000711'};
+  const targetKey = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
+  const run = {
+    run_id: 'markdown-report', status: 'awaiting_final_approval', request: {mode: 'mock', targets: [target]},
+    organization: {departments: {}}, agent_states: {}, guard_history: [{stage: 'report', passed: true, python: {passed: true, issues: []}, llm: {executed: true, passed: true}}],
+    verification: {issues: [{code: 'WARN', severity: 'warning', detail: '설명 보완 필요'}]}, guard_retries: {'r1:report': 1},
+    evidences: {[targetKey]: [{evidence_id: 'S1', source_file: '사업보고서.pdf', pdf_page: 32, text: '영업이익 관련 주석 원문'}]},
+  };
+  const reportText = [
+    '# 한빛전자 재무 분석', '', '2025년 연결 기준 **영업이익**은 `120억원`입니다.', '',
+    '## 핵심 지표', '', '| 항목 | 금액 |', '| --- | ---: |', '| 매출 | 1,000억원 |', '',
+    '1. 전년 대비 변동 원인', '2. 현금흐름', '', '- 위험 요인', '- 개선 사항', '',
+    '> 원문 주석 기준으로 확인했습니다.', '', '### 근거', '', `- [${targetKey}.S1] 사업보고서.pdf / PDF 32쪽`, '',
+    '```html', '<script>alert(1)</script>', '```'
+  ].join('\n');
+  const {element, calls, detailTabs} = loadOfficeApp({run, reportText, events: [{seq: 4, kind: 'approval_requested', stage: 'final'}], search: '?run_id=markdown-report'});
+  const meta = element('final-report-meta');
+  const replaceMeta = meta.replaceChildren.bind(meta);
+  meta.replaceChildren = (...children) => {
+    replaceMeta(...children);
+    Object.defineProperty(meta.children, 'find', {value: undefined, configurable: true});
+  };
+  await new Promise(resolve => setImmediate(resolve));
+  await element('review-final-button').listeners.click();
+  assert.ok(calls.some(call => call.url.endsWith('/report?final=false')));
+  const doc = element('final-report-content');
+  assert.equal(doc.children[0].tagName, 'H1');
+  assert.equal(collectNodes(doc, node => node.tagName === 'TABLE').length, 1);
+  assert.equal(collectNodes(doc, node => node.tagName === 'OL').length, 1);
+  assert.equal(collectNodes(doc, node => node.tagName === 'UL').length, 2);
+  assert.equal(collectNodes(doc, node => node.tagName === 'BLOCKQUOTE').length, 1);
+  assert.equal(collectNodes(doc, node => node.tagName === 'PRE').length, 1);
+  assert.equal(collectNodes(doc, node => node.tagName === 'SCRIPT').length, 0);
+  assert.match(treeText(doc), /<script>alert\(1\)<\/script>/);
+  assert.match(treeText(element('final-report-meta')), /한빛전자.*2025년.*연결.*실행 ID/);
+  assert.match(treeText(element('final-report-guard')), /통과.*설명 보완 필요.*보완 횟수/);
+  assert.match(treeText(element('final-report-sources')), /사업보고서\.pdf.*PDF 32쪽/);
+  assert.equal(collectNodes(element('final-report-toc'), node => node.className === 'report-toc-button').length, 3);
+  assert.equal(collectNodes(doc, node => node.className === 'report-evidence-link').length, 1);
+  element('final-report-guard-link').listeners.click();
+  assert.equal(detailTabs.find(tab => tab.dataset.detailTab === 'verification').attributes['aria-selected'], 'true');
+});
+
+test('final report rejection requires a reason and uses the supported final decision contract', async () => {
+  const run = {
+    run_id: 'reject-final-run', status: 'awaiting_final_approval', revision: 3,
+    request: {mode: 'mock', targets: [{company: '기업', fiscal_year: 2025}]}, organization: {departments: {}}, agent_states: {},
+  };
+  const {element, calls, getRun} = loadOfficeApp({run, reportText: '# 검토할 초안', search: '?run_id=reject-final-run'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('review-final-button').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  element('reject-final').listeners.click();
+  assert.equal(element('final-reject-wrap').hidden, false);
+  element('submit-final-reject').listeners.click();
+  assert.equal(calls.some(call => call.options.method === 'POST' && call.url.endsWith('/decisions/final')), false);
+  element('final-reject-comment').value = '영업이익 산식의 원문 근거를 보완해 주세요.';
+  element('submit-final-reject').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  const rejection = calls.find(call => call.options.method === 'POST' && call.url.endsWith('/decisions/final'));
+  assert.ok(rejection);
+  assert.deepEqual(JSON.parse(rejection.options.body), {
+    decision_id: JSON.parse(rejection.options.body).decision_id,
+    actor: 'A', approve: false, comment: '영업이익 산식의 원문 근거를 보완해 주세요.', acknowledge_partial: false,
+  });
+  assert.equal(getRun().status, 'needs_revision');
+  assert.equal(element('approve-final').hidden, true);
+  assert.match(element('final-review-state').textContent, /보완 대기/);
+  assert.match(element('final-feedback').textContent, /보완 요청이 저장/);
+});
+
+test('missing draft and unsupported PDF output are reported without creating a fake document', async () => {
+  const run = {run_id: 'missing-report', status: 'awaiting_final_approval', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
+  const {element, calls} = loadOfficeApp({run, reportFailure: true, search: '?run_id=missing-report'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('review-final-button').listeners.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('final-review-state').textContent, '보고서 조회 실패');
+  assert.equal(element('approve-final').disabled, true);
+  assert.equal(collectNodes(element('final-report-section'), node => node.id === 'download-report-pdf').length, 0);
+  assert.ok(calls.some(call => call.url.endsWith('/report?final=false')));
 });
 
 test('blocking verification issues prevent a final decision request and failed approval remains pending', async () => {

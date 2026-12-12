@@ -1655,15 +1655,24 @@ async function openFinalReport(final = false) {
   const kind = final ? 'final' : 'draft';
   $('final-review-title').textContent = final ? '최종 승인 보고서' : '최종 보고서 검토';
   $('final-review-intro').textContent = final ? '서버가 최종 승인 상태로 반환한 보고서입니다.' : '최종 승인 전에 서버에 저장된 보고서 초안을 확인합니다.';
-  $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : '초안 조회 중';
-  $('final-report-content').textContent = '저장된 보고서 본문을 조회하고 있습니다.';
+  $('final-review-state').className = 'final-review-state';
+  $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : currentRun.status === 'awaiting_final_approval' ? '초안 · 최종 승인 대기' : '초안 조회 중';
+  $('final-report-content').textContent = '';
+  $('final-report-content').replaceChildren(createText('p', 'report-empty', '저장된 보고서 본문을 조회하고 있습니다.'));
   $('final-feedback').textContent = '';
   $('final-feedback').classList.remove('is-success');
-  $('approve-final').hidden = final;
+  $('approve-final').hidden = final || currentRun.status !== 'awaiting_final_approval';
+  $('reject-final').hidden = final || currentRun.status !== 'awaiting_final_approval';
+  $('approve-final').disabled = true;
+  $('reject-final').disabled = true;
+  $('submit-final-reject').disabled = true;
+  $('final-reject-wrap').hidden = true;
   $('recheck-final').hidden = !finalDecisionUncertain;
   $('final-ack-wrap').hidden = true;
+  renderFinalReportContext(currentRun, final, '');
   if (finalReportLoadedFor === runId + ':' + kind && finalReportText) {
-    $('final-report-content').textContent = finalReportText;
+    renderFinalReportContext(currentRun, final, finalReportText);
+    renderFinalMarkdown(finalReportText, currentRun);
     updateFinalDecisionUI(currentRun);
     return;
   }
@@ -1673,14 +1682,236 @@ async function openFinalReport(final = false) {
     if (!response.ok) throw new Error(body || '보고서 조회에 실패했습니다.');
     finalReportText = body;
     finalReportLoadedFor = runId + ':' + kind;
-    if (activeRunId === runId) $('final-report-content').textContent = body || '서버가 빈 보고서 본문을 반환했습니다.';
-    $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : '서버 저장 초안';
+    if (activeRunId === runId) {
+      renderFinalReportContext(currentRun, final, body);
+      renderFinalMarkdown(body, currentRun);
+    }
+    $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : currentRun.status === 'awaiting_final_approval' ? '서버 저장 초안 · 최종 승인 대기' : '서버 저장 초안';
+    $('final-review-state').className = 'final-review-state' + (final ? ' is-final' : '');
     updateFinalDecisionUI(currentRun);
   } catch (error) {
-    $('final-report-content').textContent = '보고서를 불러오지 못했습니다.';
-    $('final-review-state').textContent = '보고서 조회 실패';
+    $('final-report-content').textContent = '';
+    $('final-report-content').replaceChildren(createText('p', 'report-empty', '보고서를 불러오지 못했습니다.'));
+    renderFinalReportContext(currentRun, final, '');
+    $('final-review-state').textContent = currentRun.status === 'needs_revision' ? '보완 대기 · 새 초안 작성 필요' : '보고서 조회 실패';
+    $('final-review-state').className = 'final-review-state is-error';
     $('final-feedback').textContent = error.message || '보고서 조회에 실패했습니다.';
   }
+}
+
+function reportSlug(value) {
+  return String(value || '').toLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'section';
+}
+
+function reportEvidenceRows(run) {
+  return Object.entries(run.evidences || {}).flatMap(([targetKey, entries]) => (entries || []).map(item => ({
+    id: targetKey + '.' + item.evidence_id,
+    source: item.source_file || '',
+    location: item.source_xpath || (item.pdf_page ? 'PDF ' + item.pdf_page + '쪽' : item.chunk_id || ''),
+    text: item.text || '',
+  })));
+}
+
+function appendReportInline(parent, value, evidenceTargets) {
+  const pattern = /(\*\*.+?\*\*|__.+?__|`[^`]+`|\*[^*]+\*|_[^_]+_|\[[^\]]+\])/g;
+  let offset = 0;
+  for (const match of String(value).matchAll(pattern)) {
+    if (match.index > offset) parent.append(createText('span', '', value.slice(offset, match.index)));
+    const token = match[0];
+    if (token.startsWith('**') || token.startsWith('__')) parent.append(createText('strong', '', token.slice(2, -2)));
+    else if (token.startsWith('`')) parent.append(createText('code', '', token.slice(1, -1)));
+    else if (token.startsWith('*') || token.startsWith('_')) parent.append(createText('em', '', token.slice(1, -1)));
+    else {
+      const evidenceId = token.slice(1, -1);
+      if (evidenceTargets.has(evidenceId)) {
+        const link = createText('button', 'report-evidence-link', evidenceId);
+        link.type = 'button';
+        link.addEventListener('click', () => evidenceTargets.get(evidenceId)?.scrollIntoView?.({behavior: 'smooth', block: 'center'}));
+        parent.append(link);
+      } else parent.append(createText('span', '', token));
+    }
+    offset = match.index + token.length;
+  }
+  if (offset < value.length) parent.append(createText('span', '', value.slice(offset)));
+}
+
+function markdownCells(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+}
+
+function renderFinalMarkdown(markdown, run) {
+  const documentRoot = $('final-report-content');
+  const toc = $('final-report-toc');
+  documentRoot.textContent = '';
+  documentRoot.replaceChildren();
+  toc.textContent = '';
+  toc.replaceChildren();
+  const headings = new Map();
+  const evidenceTargets = new Map();
+  for (const button of collectReportEvidenceButtons()) evidenceTargets.set(button.dataset.evidenceId, button);
+  const sourceRows = reportEvidenceRows(run);
+  const sourceById = new Map(sourceRows.map(row => [row.id, row]));
+  let slugCounts = new Map();
+  const lines = String(markdown || '').replace(/\r\n?/g, '\n').split('\n');
+  let index = 0;
+  const appendParagraph = (tag, text, className = '') => {
+    const paragraph = createText(tag, className, '');
+    appendReportInline(paragraph, text, evidenceTargets);
+    documentRoot.append(paragraph);
+    return paragraph;
+  };
+  while (index < lines.length) {
+    const line = lines[index];
+    if (!line.trim()) { index += 1; continue; }
+    if (/^```/.test(line.trim())) {
+      const codeLines = [];
+      index += 1;
+      while (index < lines.length && !/^```/.test(lines[index].trim())) codeLines.push(lines[index++]);
+      if (index < lines.length) index += 1;
+      const pre = document.createElement('pre');
+      pre.append(createText('code', '', codeLines.join('\n')));
+      documentRoot.append(pre);
+      continue;
+    }
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    if (heading) {
+      const level = Math.min(6, heading[1].length);
+      let slug = reportSlug(heading[2]);
+      const seen = slugCounts.get(slug) || 0;
+      slugCounts.set(slug, seen + 1);
+      if (seen) slug += '-' + (seen + 1);
+      const element = createText('h' + level, '', '');
+      element.id = 'report-heading-' + slug;
+      appendReportInline(element, heading[2], evidenceTargets);
+      documentRoot.append(element);
+      if (level <= 3) headings.set(element.id, {element, title: heading[2], level});
+      index += 1;
+      continue;
+    }
+    if (/^\s*([-*_]\s*){3,}$/.test(line)) { documentRoot.append(document.createElement('hr')); index += 1; continue; }
+    if (/^\s*>/.test(line)) {
+      const blockquote = document.createElement('blockquote');
+      while (index < lines.length && /^\s*>/.test(lines[index])) {
+        const paragraph = createText('p', '', '');
+        appendReportInline(paragraph, lines[index++].replace(/^\s*>\s?/, ''), evidenceTargets);
+        blockquote.append(paragraph);
+      }
+      documentRoot.append(blockquote);
+      continue;
+    }
+    if (index + 1 < lines.length && line.includes('|') && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1])) {
+      const headers = markdownCells(line);
+      index += 2;
+      const rows = [];
+      while (index < lines.length && lines[index].includes('|') && lines[index].trim()) rows.push(markdownCells(lines[index++]));
+      const wrap = createText('div', 'final-report-table-wrap', '');
+      const table = document.createElement('table');
+      const thead = document.createElement('thead');
+      const headerRow = document.createElement('tr');
+      for (const value of headers) { const cell = createText('th', '', ''); appendReportInline(cell, value, evidenceTargets); headerRow.append(cell); }
+      thead.append(headerRow);
+      const tbody = document.createElement('tbody');
+      for (const values of rows) {
+        const row = document.createElement('tr');
+        for (let column = 0; column < headers.length; column += 1) { const cell = createText('td', '', ''); appendReportInline(cell, values[column] || '', evidenceTargets); row.append(cell); }
+        tbody.append(row);
+      }
+      table.append(thead, tbody); wrap.append(table); documentRoot.append(wrap);
+      continue;
+    }
+    const listItem = line.match(/^\s*(?:([-*+])\s+|(\d+)[.)]\s+)(.+)$/);
+    if (listItem) {
+      const ordered = Boolean(listItem[2]);
+      const list = document.createElement(ordered ? 'ol' : 'ul');
+      while (index < lines.length) {
+        const item = lines[index].match(/^\s*(?:([-*+])\s+|(\d+)[.)]\s+)(.+)$/);
+        if (!item || Boolean(item[2]) !== ordered) break;
+        const entry = createText('li', '', ''); appendReportInline(entry, item[3], evidenceTargets); list.append(entry); index += 1;
+      }
+      documentRoot.append(list);
+      continue;
+    }
+    const paragraphLines = [];
+    while (index < lines.length && lines[index].trim() &&
+      !/^```|^#{1,6}\s|^\s*>|^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(lines[index]) &&
+      !(index + 1 < lines.length && lines[index].includes('|') && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1]))) paragraphLines.push(lines[index++].trim());
+    if (paragraphLines.length) appendParagraph('p', paragraphLines.join(' '));
+    else index += 1;
+  }
+  if (!documentRoot.children.length) documentRoot.append(createText('p', 'report-empty', '서버가 빈 보고서 본문을 반환했습니다.'));
+  if (!headings.size) toc.append(createText('p', 'report-empty', '보고서 목차가 없습니다.'));
+  for (const [id, heading] of headings) {
+    const button = createText('button', 'report-toc-button', heading.title);
+    button.type = 'button';
+    button.dataset.level = String(heading.level);
+    button.addEventListener('click', () => heading.element.scrollIntoView?.({behavior: 'smooth', block: 'start'}));
+    toc.append(button);
+  }
+  function collectReportEvidenceButtons() {
+    return collectReportNodes($('final-report-sources'), node => node.dataset?.evidenceId);
+  }
+}
+
+function collectReportNodes(root, predicate, result = []) {
+  if (predicate(root)) result.push(root);
+  for (const child of root.children || []) collectReportNodes(child, predicate, result);
+  return result;
+}
+
+function renderFinalReportContext(run, final, markdown) {
+  const target = run.request?.targets?.[0] || {};
+  const meta = $('final-report-meta');
+  meta.replaceChildren();
+  for (const value of [target.company, target.corp_code && '기업코드 · ' + target.corp_code, target.fiscal_year && target.fiscal_year + '년', target.scope === 'consolidated' ? '연결 재무제표' : target.scope === 'separate' ? '별도 재무제표' : '', target.rcept_no && '접수번호 · ' + target.rcept_no, run.request?.mode === 'mock' ? 'Mock 실행' : run.request?.mode === 'live' ? 'Live 실행' : '', '실행 ID · ' + run.run_id]) {
+    if (value) meta.append(createText('span', '', value));
+  }
+  const evidenceRows = reportEvidenceRows(run);
+  const sources = $('final-report-sources');
+  sources.replaceChildren();
+  const citedIds = [...new Set((String(markdown || '').match(/\[[^\]]+\]/g) || []).map(value => value.slice(1, -1)))];
+  const sourceList = citedIds.length ? evidenceRows.filter(row => citedIds.includes(row.id)) : evidenceRows;
+  if (!sourceList.length) sources.append(createText('p', 'report-empty', evidenceRows.length ? '보고서에서 확인된 근거 연결이 없습니다.' : '저장된 출처 및 근거가 없습니다.'));
+  for (const item of sourceList) {
+    const card = createText('article', 'report-source-card', '');
+    const button = createText('button', 'report-source-button', '');
+    button.type = 'button'; button.dataset.evidenceId = item.id;
+    button.append(createText('strong', '', item.id), createText('span', '', [item.source, item.location].filter(Boolean).join(' · ') || '출처 위치 정보 없음'));
+    card.append(button);
+    if (item.text) {
+      const details = document.createElement('details');
+      details.append(createText('summary', '', '저장된 근거 원문'));
+      details.append(createText('p', '', item.text));
+      button.addEventListener('click', () => { details.open = !details.open; });
+      card.append(details);
+    }
+    sources.append(card);
+  }
+  const latest = (run.guard_history || []).at(-1);
+  const guard = $('final-report-guard');
+  guard.replaceChildren();
+  const guardState = latest ? latest.passed === true ? '통과' : latest.passed === false ? '실패' : '판정 미기록' : run.verification ? '검증 결과만 저장됨' : '검증 기록 없음';
+  guard.append(createText('strong', '', '전체 Guard · ' + guardState));
+  guard.append(createText('span', '', 'Python · ' + (latest?.python ? latest.python.passed === true ? '통과' : latest.python.passed === false ? '실패' : '미실행' : '기록 없음')));
+  guard.append(createText('span', '', 'E 독립 검토 · ' + (latest?.llm?.executed ? latest.llm.passed === true ? '통과' : latest.llm.passed === false ? '실패' : '판정 미기록' : latest?.llm ? '미실행' : '기록 없음')));
+  guard.append(createText('span', '', '저장 이슈 · ' + (run.verification?.issues ? run.verification.issues.length + '건' : '상세 목록 없음')));
+  for (const issue of run.verification?.issues || []) guard.append(createText('span', '', [issue.severity, issue.code, issue.detail].filter(Boolean).join(' · ')));
+  const retries = Object.values(run.guard_retries || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
+  if (Object.keys(run.guard_retries || {}).length) guard.append(createText('span', '', '저장된 보완 횟수 · ' + retries));
+  const recoveryCount = runEvents.filter(event => ['guard_rollback', 'guard_checked', 'guard_exhausted'].includes(event.kind)).length;
+  if (recoveryCount) guard.append(createText('span', '', 'Guard 복구·검증 이벤트 · ' + recoveryCount + '건'));
+  const guardLink = $('final-report-guard-link');
+  guardLink.hidden = !latest && !run.verification && !(run.guard_history || []).length;
+  const approval = $('final-report-approval');
+  approval.replaceChildren();
+  const decisions = Object.values(run.decisions || {}).filter(item => item.stage === 'final');
+  const decision = decisions.at(-1);
+  const decisionEvent = [...runEvents].reverse().find(event => event.kind === 'human_decision' && event.stage === 'final' && (!decision || event.decision_id === decision.decision_id));
+  approval.append(createText('strong', '', final && run.status === 'completed' ? '최종 승인 완료' : run.status === 'awaiting_final_approval' ? '최종 승인 대기' : run.status === 'needs_revision' ? '보완 요청됨' : '승인 상태 · ' + (runStatusLabels[run.status] || run.status || '기록 없음')));
+  if (decision) approval.append(createText('span', '', '승인자 · ' + (decision.actor || '정보 없음') + (decision.approve ? ' · 승인' : ' · 반려')));
+  if (decisionEvent?.created_at) approval.append(createText('span', '', '처리 시각 · ' + formatUpdatedAt(decisionEvent.created_at)));
+  if (decision?.comment) approval.append(createText('span', '', '의견 · ' + decision.comment));
+  const createdAt = run.report_created_at || run.report_generated_at;
+  if (createdAt) meta.append(createText('span', '', '생성 시각 · ' + formatUpdatedAt(createdAt)));
 }
 
 function updateFinalDecisionUI(run) {
@@ -1694,14 +1925,65 @@ function updateFinalDecisionUI(run) {
   $('final-ack-wrap').hidden = run.status !== 'awaiting_final_approval' || !acknowledge;
   $('approve-final').hidden = run.status !== 'awaiting_final_approval';
   $('approve-final').disabled = finalActionBusy || finalDecisionUncertain || blocking || !draftReviewed || (acknowledge && !$('final-acknowledge').checked);
+  $('reject-final').hidden = run.status !== 'awaiting_final_approval';
+  $('reject-final').disabled = finalActionBusy || finalDecisionUncertain || !draftReviewed;
+  $('submit-final-reject').disabled = finalActionBusy || finalDecisionUncertain || !draftReviewed;
+  if (run.status !== 'awaiting_final_approval') $('final-reject-wrap').hidden = true;
   $('recheck-final').hidden = !finalDecisionUncertain;
-  $('final-review-state').textContent = run.status === 'completed' ? '완료 상태 · 최종 보고서' : blocking ? '차단 수준 검증 이슈 · 승인 불가' : acknowledge ? '검증 이슈 확인 및 인지가 필요합니다.' : '최종 승인 대기';
+  $('final-review-state').textContent = run.status === 'completed' ? '완료 상태 · 최종 보고서' : run.status === 'needs_revision' ? '보완 대기 · 새 초안 작성 필요' : run.status === 'awaiting_final_approval' ? blocking ? '차단 수준 검증 이슈 · 승인 불가' : acknowledge ? '검증 이슈 확인 및 인지가 필요합니다.' : '최종 승인 대기' : runStatusLabels[run.status] || run.status || '상태 정보 없음';
 }
 
-function finalDecisionId(run) {
-  const key = run.run_id + ':' + (run.revision || 0);
+function finalDecisionId(run, action = 'approve') {
+  const key = run.run_id + ':' + (run.revision || 0) + ':' + action;
   if (!finalDecisionIds.has(key)) finalDecisionIds.set(key, (globalThis.crypto?.randomUUID?.() || 'final-' + Date.now() + '-' + Math.random().toString(16).slice(2)));
   return finalDecisionIds.get(key);
+}
+
+async function submitFinalRejection() {
+  if (!currentRun || currentRun.status !== 'awaiting_final_approval' || finalActionBusy || finalDecisionUncertain) return;
+  const comment = $('final-reject-comment').value.trim();
+  if (!comment) { $('final-feedback').textContent = '보완이 필요한 내용을 입력해 주세요.'; return; }
+  const runId = currentRun.run_id;
+  finalActionBusy = true;
+  updateFinalDecisionUI(currentRun);
+  $('final-feedback').textContent = '보완 요청을 제출하고 있습니다.';
+  const payload = {decision_id: finalDecisionId(currentRun, 'reject'), actor: 'A', approve: false, comment, acknowledge_partial: false};
+  try {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/decisions/final', {
+      method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(payload)
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(apiErrorMessage(result, '보완 요청에 실패했습니다.'));
+    const snapshot = await loadRunSnapshot(runId);
+    if (snapshot.status !== 'needs_revision') throw new Error('서버에서 보완 대기 상태를 확인하지 못했습니다.');
+    finalDecisionUncertain = false;
+    finalReportText = '';
+    finalReportLoadedFor = '';
+    renderRun(snapshot);
+    await openFinalReport(false);
+    $('final-feedback').textContent = '보완 요청이 저장되었습니다. 기존 초안은 반려되었으며, 새 보고서가 생성되어야 합니다.';
+    $('final-feedback').classList.add('is-success');
+  } catch (error) {
+    try {
+      const snapshot = await loadRunSnapshot(runId);
+      renderRun(snapshot);
+      if (snapshot.status === 'needs_revision') {
+        finalDecisionUncertain = false;
+        finalReportText = '';
+        finalReportLoadedFor = '';
+        await openFinalReport(false);
+        $('final-feedback').textContent = '서버에서 보완 요청 저장을 확인했습니다. 새 보고서가 생성되어야 합니다.';
+        $('final-feedback').classList.add('is-success');
+      } else $('final-feedback').textContent = error.message || '보완 요청에 실패했습니다.';
+    } catch {
+      finalDecisionUncertain = true;
+      updateFinalDecisionUI(currentRun);
+      $('final-feedback').textContent = (error.message || '보완 요청에 실패했습니다.') + ' 서버 상태를 확인할 수 없어 중복 요청을 막았습니다.';
+    }
+  } finally {
+    finalActionBusy = false;
+    if (currentRun) updateFinalDecisionUI(currentRun);
+  }
 }
 
 async function recheckFinalStatus() {
@@ -2021,6 +2303,12 @@ $('return-to-activity').addEventListener('click', returnToActivity);
 $('review-final-button').addEventListener('click', () => openFinalReport(false));
 $('view-final-report').addEventListener('click', () => openFinalReport(true));
 $('approve-final').addEventListener('click', approveFinalReport);
+$('reject-final').addEventListener('click', () => {
+  $('final-reject-wrap').hidden = false;
+  $('final-reject-comment').focus();
+});
+$('submit-final-reject').addEventListener('click', submitFinalRejection);
+$('final-report-guard-link').addEventListener('click', () => showRunDetails('verification'));
 $('recheck-final').addEventListener('click', recheckFinalStatus);
 $('final-acknowledge').addEventListener('change', () => { if (currentRun) updateFinalDecisionUI(currentRun); });
 document.querySelectorAll('[data-detail-tab]').forEach(button => button.addEventListener('click', () => {

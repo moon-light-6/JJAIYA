@@ -201,6 +201,44 @@
     .detail-record pre, .event-payload { max-height: 360px; margin: 8px 0 0; overflow: auto; padding: 10px; border-radius: 6px; color: #34435a; background: #f1f4f8; font: 10px/1.55 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
     .final-review { display: grid; gap: 12px; }
     .final-review[hidden] { display: none; }
+    .final-report-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    .final-report-meta { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; }
+    .final-report-meta span { padding: 5px 8px; border: 1px solid #e2e7ee; border-radius: 6px; color: #566274; background: #fff; font-size: 10px; overflow-wrap: anywhere; }
+    .final-report-layout { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: 16px; align-items: start; }
+    .final-report-document { min-width: 0; padding: clamp(20px, 4vw, 52px); border: 1px solid #e2e7ee; border-radius: 8px; color: #273142; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.12); font: 15px/1.8 "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; overflow-wrap: anywhere; }
+    .final-report-document h1, .final-report-document h2, .final-report-document h3, .final-report-document h4 { color: #1b2940; line-height: 1.45; }
+    .final-report-document h1 { margin: 0 0 25px; padding-bottom: 15px; border-bottom: 2px solid #d5b947; font-size: 27px; }
+    .final-report-document h2 { margin: 34px 0 14px; padding-bottom: 8px; border-bottom: 1px solid #dfe4eb; font-size: 21px; }
+    .final-report-document h3 { margin: 25px 0 10px; font-size: 17px; }
+    .final-report-document h4 { margin: 20px 0 8px; font-size: 15px; }
+    .final-report-document p { margin: 0 0 15px; }
+    .final-report-document ul, .final-report-document ol { margin: 0 0 17px; padding-left: 25px; }
+    .final-report-document li { margin: 5px 0; padding-left: 3px; }
+    .final-report-document blockquote { margin: 17px 0; padding: 9px 15px; border-left: 3px solid #c8ad43; color: #5f6570; background: #f6f5f0; }
+    .final-report-document blockquote p:last-child { margin-bottom: 0; }
+    .final-report-document table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.6; }
+    .final-report-table-wrap { max-width: 100%; margin: 17px 0 21px; overflow-x: auto; }
+    .final-report-document th, .final-report-document td { min-width: 90px; padding: 8px 10px; border: 1px solid #dfe4eb; text-align: left; vertical-align: top; }
+    .final-report-document th { color: #27364d; background: #f3f5f8; font-weight: 700; }
+    .final-report-document strong { color: #142b4e; }
+    .final-report-document code { padding: 2px 4px; border-radius: 3px; color: #38465a; background: #eff1f4; font: .9em ui-monospace, Consolas, monospace; }
+    .final-report-document pre { max-width: 100%; overflow: auto; padding: 13px; border-radius: 6px; color: #e6e4dd; background: #202126; font: 12px/1.6 ui-monospace, Consolas, monospace; white-space: pre; }
+    .final-report-document hr { margin: 24px 0; border: 0; border-top: 1px solid #dfe4eb; }
+    .final-report-side { position: sticky; top: 16px; display: grid; gap: 12px; min-width: 0; }
+    .final-report-side section { padding: 13px; border: 1px solid rgba(255,255,255,.1); border-radius: 9px; background: rgba(255,255,255,.04); }
+    .final-report-side h4 { margin: 0 0 9px; color: #e5d47b; font-size: 12px; }
+    .report-toc, .report-source-list { display: grid; gap: 5px; max-height: 280px; overflow: auto; }
+    .report-toc-button, .report-source-button, .report-guard-link { width: 100%; padding: 6px 7px; border: 0; border-radius: 5px; color: #c7c5bd; background: transparent; text-align: left; font: inherit; font-size: 10px; line-height: 1.45; cursor: pointer; overflow-wrap: anywhere; }
+    .report-toc-button:hover, .report-source-button:hover, .report-guard-link:hover { color: #f2cb2e; background: rgba(242,203,46,.07); }
+    .report-toc-button[data-level="3"] { padding-left: 17px; }
+    .report-source-button { border: 1px solid rgba(255,255,255,.07); }
+    .report-source-button span { display: block; color: #918f87; font-size: 9px; }
+    .report-guard-summary { display: grid; gap: 6px; color: #c7c5bd; font-size: 10px; }
+    .report-guard-summary strong { color: #ded181; }
+    .report-evidence-link { display: inline; padding: 0 2px; border: 0; color: #2457a6; background: transparent; font: inherit; text-decoration: underline; cursor: pointer; }
+    .final-report-reject { display: grid; grid-template-columns: minmax(200px, 1fr) auto; gap: 8px; width: 100%; }
+    .final-report-reject textarea { min-height: 68px; padding: 9px; border: 1px solid #d9e1ef; border-radius: 7px; font: inherit; font-size: 11px; resize: vertical; }
+    .final-report-reject[hidden] { display: none; }
     .final-review-state { padding: 10px 12px; border: 1px solid #d9e1ef; border-radius: 8px; color: #42516c; background: #f1f4f9; font-size: 12px; }
     .final-report-markdown { min-height: 260px; max-height: 55vh; overflow: auto; padding: 18px; border: 1px solid #e2e7ee; border-radius: 8px; color: #28364d; background: #fff; font: 13px/1.7 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
     .final-issues { display: grid; gap: 6px; }
@@ -572,8 +610,14 @@
     #app-shell.is-running .report-panel-intro, #app-shell.is-running .leader-flow-item p,
     #app-shell.is-running .plan-review-heading p, #app-shell.is-running .plan-objective,
     #app-shell.is-running .plan-topic p, #app-shell.is-running .plan-department p { color: #c1bfb7; }
-    #app-shell.is-running .detail-record pre, #app-shell.is-running .event-payload,
-    #app-shell.is-running .final-report-markdown { border-color: rgba(255,255,255,.1); color: #e1dfd8; background: #151516; }
+    #app-shell.is-running .detail-record pre, #app-shell.is-running .event-payload { border-color: rgba(255,255,255,.1); color: #e1dfd8; background: #151516; }
+    #app-shell.is-running .final-report-header .report-panel-intro { color: #c1bfb7; }
+    #app-shell.is-running .final-report-meta span { border-color: rgba(255,255,255,.12); color: #c9c7c0; background: rgba(255,255,255,.045); }
+    #app-shell.is-running .final-report-document { border-color: rgba(255,255,255,.14); color: #303746; background: #fbfaf7; }
+    #app-shell.is-running .final-report-side section { background: linear-gradient(145deg, rgba(54,54,52,.88), rgba(31,31,31,.94)); }
+    #app-shell.is-running .final-report-reject textarea { border-color: rgba(255,255,255,.14); color: #eee; background: #171718; }
+    #app-shell.is-running .final-report-state.is-error { border-color: rgba(255,113,104,.3); color: #ff9d93; }
+    #app-shell.is-running .final-report-state.is-final { border-color: rgba(135,204,157,.3); color: #a9ddb8; }
     #app-shell.is-running .run-layout .progress-panel { background: linear-gradient(145deg, rgba(54,54,52,.88), rgba(31,31,31,.94)); }
     #app-shell.is-running .agent-card, #app-shell.is-running .department-card { border-color: rgba(255,255,255,.11); color: #deddd7; background: rgba(255,255,255,.045); }
     #app-shell.is-running .agent-card strong, #app-shell.is-running .event-item strong { color: #eeeDE8; }
@@ -596,6 +640,17 @@
       #app-shell.is-running .run-heading { align-items: flex-start; }
       #app-shell.is-running .stage-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       #app-shell.is-running .research-panel, #app-shell.is-running .execution-history { padding: 13px; border-radius: 13px; }
+    }
+    @media (max-width: 900px) {
+      .final-report-layout { grid-template-columns: minmax(0,1fr); }
+      .final-report-side { position: static; grid-template-columns: repeat(2, minmax(0,1fr)); }
+    }
+    @media (max-width: 600px) {
+      .final-report-side { grid-template-columns: minmax(0,1fr); }
+      .final-report-document { padding: 18px 14px; font-size: 14px; }
+      .final-report-document h1 { font-size: 22px; }
+      .final-report-document h2 { font-size: 18px; }
+      .final-report-reject { grid-template-columns: minmax(0,1fr); }
     }
     /* 실제 조직 데이터를 원형 노드와 관계선으로 표시한다. */
     #app-shell.is-running .execution-workspace { grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 18px; }
@@ -985,12 +1040,28 @@
           <section class="detail-section detail-records" data-detail-section="errors" id="error-records" hidden></section>
           <section class="detail-section detail-records" data-detail-section="events" id="all-event-records" hidden></section>
           <section class="detail-section" data-detail-section="final-report" id="final-report-section" hidden>
-            <section class="report-panel final-review"><div><h3 id="final-review-title">최종 보고서 검토</h3><p class="report-panel-intro" id="final-review-intro">서버에 저장된 보고서 초안을 불러옵니다.</p></div><p class="final-review-state" id="final-review-state">보고서 상태 확인 중</p><pre class="final-report-markdown" id="final-report-content">저장된 보고서 본문을 조회하고 있습니다.</pre><div class="final-issues" id="final-issues"></div><label class="final-ack" id="final-ack-wrap" hidden><input id="final-acknowledge" type="checkbox"><span>남은 비차단 검증 이슈를 확인했으며, 해당 상태를 인지하고 최종 승인을 진행합니다.</span></label><div class="final-review-actions"><button class="plan-button plan-button-primary" id="approve-final" type="button">최종 승인</button><button class="plan-button" id="recheck-final" type="button" hidden>서버 상태 다시 확인</button></div><p class="final-feedback" id="final-feedback" role="status" aria-live="polite"></p></section>
+            <section class="report-panel final-review" aria-labelledby="final-review-title">
+              <header class="final-report-header"><div><h3 id="final-review-title">최종 보고서 검토</h3><p class="report-panel-intro" id="final-review-intro">서버에 저장된 보고서 초안을 불러옵니다.</p><div class="final-report-meta" id="final-report-meta"></div></div><p class="final-review-state" id="final-review-state" role="status">보고서 상태 확인 중</p></header>
+              <div class="final-report-layout">
+                <article class="final-report-document" id="final-report-content" aria-label="보고서 본문">저장된 보고서 본문을 조회하고 있습니다.</article>
+                <aside class="final-report-side" aria-label="보고서 보조 정보">
+                  <section><h4>보고서 목차</h4><nav class="report-toc" id="final-report-toc"><p class="report-empty">목차가 만들어지면 이곳에 표시됩니다.</p></nav></section>
+                  <section><h4>Hybrid Agent Guard</h4><div class="report-guard-summary" id="final-report-guard"></div><button class="report-guard-link" id="final-report-guard-link" type="button">검증 상세 보기</button></section>
+                  <section><h4>출처 및 근거</h4><div class="report-source-list" id="final-report-sources"><p class="report-empty">보고서 및 실행에 저장된 근거를 확인합니다.</p></div></section>
+                  <section><h4>최종 승인</h4><div class="report-guard-summary" id="final-report-approval"></div></section>
+                </aside>
+              </div>
+              <div class="final-issues" id="final-issues"></div>
+              <label class="final-ack" id="final-ack-wrap" hidden><input id="final-acknowledge" type="checkbox"><span>남은 비차단 검증 이슈를 확인했으며, 해당 상태를 인지하고 최종 승인을 진행합니다.</span></label>
+              <div class="final-review-actions"><button class="plan-button plan-button-primary" id="approve-final" type="button">최종 승인</button><button class="plan-button plan-button-danger" id="reject-final" type="button">보완 요청</button><button class="plan-button" id="recheck-final" type="button" hidden>서버 상태 다시 확인</button></div>
+              <div class="final-report-reject" id="final-reject-wrap" hidden><textarea id="final-reject-comment" maxlength="4000" placeholder="보고서에서 보완할 내용을 입력하세요."></textarea><button class="plan-button plan-button-danger" id="submit-final-reject" type="button">보완 요청 제출</button></div>
+              <p class="final-feedback" id="final-feedback" role="status" aria-live="polite"></p>
+            </section>
           </section>
         </section>
       </section>
     </main>
   </div>
-  <script src="/office.js?v=20261212-guard-detail"></script>
+  <script src="/office.js?v=20261212-final-report-fix1"></script>
 </body>
 </html>
