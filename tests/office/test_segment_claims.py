@@ -64,6 +64,15 @@ def test_receivables_name_used_by_the_filing_supports_the_requested_account():
     assert not source_supports_metric(evidence, 'account:재고자산', 2025)
 
 
+def test_standard_account_id_supports_an_unaliased_filing_name():
+    from sai_research_office.fact_ledger import source_supports_metric
+    evidence = {'source_file': 'fin.dart_financial_accounts', 'text': '2025년 매출채권: 14139752947원',
+                'account_id': 'ifrs-full_TradeAndOtherCurrentReceivables'}
+    assert source_supports_metric(evidence, 'account:매출채권및기타채권', 2025)
+    assert not source_supports_metric({**evidence, 'account_id': 'ifrs-full_Inventories'},
+                                      'account:매출채권및기타채권', 2025)
+
+
 SUBSIDIARY_SOURCE = [{'evidence_id': 'S1', 'text': (
     '회사의 종속기업인 주식회사 지마켓을 현물출자 하였습니다. 연결 종속기업(신세계건설㈜, ㈜에스에스지닷컴)의 손실이 확대\n'
     '국내 | 주식회사 에스씨케이컴퍼니 | 67.5 | 비알콜성음료사업\n'

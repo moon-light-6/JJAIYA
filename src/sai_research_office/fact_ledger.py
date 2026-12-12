@@ -32,7 +32,14 @@ def source_supports_metric(evidence,metric,year):
     if not match or int(match[1])!=year:return False
     if evidence.get('source_file')!='fin.dart_financial_accounts':return False
     source_alias=find_alias(match[2]);wanted=find_alias(metric_label(metric))
-    return source_alias.key==wanted.key if source_alias and wanted else normalize_name(match[2])==normalize_name(metric_label(metric))
+    if source_alias and wanted:
+        return source_alias.key == wanted.key
+    if normalize_name(match[2]) == normalize_name(metric_label(metric)):
+        return True
+    # 회사 표시명이 별칭표에 없어도 조회 도구가 같은 표준 계정 코드로 찾은 행은 인정한다.
+    account_id = evidence.get('account_id') or (evidence.get('metadata') or {}).get('account_id')
+    return bool(wanted and account_id and account_id in wanted.account_ids
+                and normalize_name(match[2]) not in wanted.excluded_names)
 
 
 def metric_label(metric, account_name=''):

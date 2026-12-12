@@ -16,6 +16,9 @@ subtopics:
     default_questions:
       - "{company}의 {years} {scope} 기준 매출의 부문별 구성은 어떠한가?"
       - "{company}의 {years} 영업이익 변동의 주요 원인은 무엇인가?"
+    sweep_questions:
+      - "{company}의 {years} {scope} 사업보고서 이사의 경영진단 및 분석의견 개요에서 매출·영업비용·영업이익·당기순이익의 증감 원인과 사업부문·제품별 변동 이유를 회사는 어떻게 설명하는가?"
+      - "{company}의 {years} {scope} 영업이익과 당기순이익의 차이를 만든 영업외손익(금융·지분법·외화·기타) 항목과 그 이유는 무엇이라고 공시되어 있는가?"
 
   - id: stability
     title: 재무 안정성
@@ -25,6 +28,9 @@ subtopics:
     default_questions:
       - "{company}의 {years} {scope}재무제표 주석에 공시된 차입금(단기·장기차입금, 사채)의 규모와 만기 구조는 어떠한가?"
       - "{company}의 {years} {scope} 기준 부채의 주요 구성 항목은 무엇인가?"
+    sweep_questions:
+      - "{company}의 {years} {scope} 자산·부채·자본총계가 늘거나 줄어든 요인을 경영진 분석과 자본변동표(배당금, 자기주식, 비지배지분 변동, 자본잉여금, 종속·관계기업 편입)로 회사는 어떻게 설명하며, 당기순이익 중 지배기업 소유주 몫은 얼마인가?"
+      - "{company}의 {years} {scope}재무제표 주석에서 대여금·특수관계자 거래·종속기업과 공동기업 투자·출자, 계약과 약정(보증, 추가 출자 의무, 담보)의 금액·상대방·기한은 무엇인가?"
 
   - id: cashflow
     title: 현금흐름
@@ -47,3 +53,6 @@ subtopics:
       - "{company}의 {years} {scope}재무제표 주석에서 우발채무 및 약정사항으로 공시된 소송사건의 건수와 소송가액은 얼마인가?"
       - "{company}의 {years} {scope}재무제표 주석에 공시된 지급보증과 담보로 제공한 자산의 내용은 무엇인가?"
       - "{company}의 {years} {scope} 기준 감사의견과 핵심감사사항은 무엇인가?"
+    sweep_questions:
+      - "{company}의 {years} {scope}재무제표 주석 재무위험관리에서 이자율·환율·기타 가격 위험의 노출 규모와 유동성위험 만기표에서 금융보증이 놓인 구간은 어떻게 공시되어 있는가?"
+      - "{company}의 {years} {scope} 사업보고서에서 결산일 이후에 발생한 사건(후속사건)과 재작성·오류수정, 중요한 계약 체결·지분 거래는 무엇인가?"

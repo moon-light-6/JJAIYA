@@ -23,6 +23,7 @@ from fin_research.research.state import Brief, Finding, OutlineSection, Research
 from fin_research.tools.financial_catalog import CATALOG
 from fin_research.research.text_checks import citations_in, numbers_in
 from fin_research.research.cited_writing import TRAILING_FACTS, source_lines, write_cited
+from fin_research.research.note_coverage import uncovered_notes
 from fin_research.research.request_coverage import (drop_denials, home_topics, missing_requests, missing_statements,
                                                     summary_additions, add_prior_year)
 
@@ -418,6 +419,21 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
                                'quotes': note.get('quotes', [])})
         for section in body:
             written[section.title] = drop_denials(written[section.title], restored)
+
+    # 요청 항목 여부와 관계없이, 조사 담당이 근거를 확인한 문장이 본문에서 빠졌으면 한 번 보강한다.
+    # 원인·약정·위험을 초안이 누락하는 회귀를 막고, 원문이 없는 문장은 넣지 않는다.
+    if chunks is not None and llm is not None and reader:
+        for title, wanted in uncovered_notes(notes, section_of, written).items():
+            memo = "\n".join(note['text'] for note in wanted)
+            cited_ids = set(re.findall(r'\bS\d+\b', memo))
+            source = (f"[이미 쓴 글]\n{written[title]}\n\n[빠진 조사 내용] 조사에서 근거를 확인했는데 위 글에 없습니다. "
+                      f"이 내용을 위 글에 이어 붙일 문장으로만 쓰세요. 이미 쓴 문장은 다시 쓰지 않습니다.\n{memo}")
+            lines = source_lines(memo, [e for e in chunks if e['evidence_id'] in cited_ids])
+            added, warning = await cited(title, source, lines, [], year_numbers, if_empty='', memo=memo)
+            if added:
+                written[title] += f" {added}"
+            if warning:
+                warnings.append(warning)
 
     # ② 요약·결론: 검사를 통과한 섹션 문장만 입력으로
     done = [s for s in body if s.evidence_ids]
