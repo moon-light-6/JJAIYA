@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from .models import OfficeRun, now
+from .models import OfficeRequest, OfficeRun, now
 
 
 class Conflict(ValueError):
@@ -44,10 +44,46 @@ class RunStore:
         finally:
             conn.close()
 
+    @staticmethod
+    def _deserialize_run(value: str) -> OfficeRun:
+        """기존 저장 JSON의 미지 필드는 모델 검증에서 분리해 원문 형태로 보존한다."""
+        payload = json.loads(value)
+        if not isinstance(payload, dict):
+            raise ValueError("저장된 실행 상태는 JSON 객체여야 합니다.")
+
+        request_payload = payload.get("request")
+        request_extras: dict[str, object] = {}
+        if isinstance(request_payload, dict):
+            request_fields = set(OfficeRequest.model_fields)
+            request_extras = {key: item for key, item in request_payload.items()
+                              if key not in request_fields}
+            payload["request"] = {key: item for key, item in request_payload.items()
+                                   if key in request_fields}
+
+        run_fields = set(OfficeRun.model_fields)
+        extras = {key: item for key, item in payload.items() if key not in run_fields}
+        run = OfficeRun.model_validate({key: item for key, item in payload.items()
+                                        if key in run_fields})
+        run._persisted_extras = extras
+        run.request._persisted_extras = request_extras
+        return run
+
+    @staticmethod
+    def _serialize_run(run: OfficeRun) -> str:
+        """모델 필드는 정규화하고, 모델이 모르는 저장 필드는 원래 위치에 합쳐 쓴다."""
+        payload = run.model_dump(mode="json")
+        payload.update({key: item for key, item in run._persisted_extras.items()
+                        if key not in payload})
+        request = payload.get("request")
+        if isinstance(request, dict):
+            request.update({key: item for key, item in run.request._persisted_extras.items()
+                            if key not in request})
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
     def create(self, run: OfficeRun) -> None:
         """실행 ID가 같은 기록은 덮어쓰지 않는다."""
         with self.connect() as conn:
-            conn.execute("INSERT INTO runs(id,state) VALUES (?,?)", (run.run_id, run.model_dump_json()))
+            conn.execute("INSERT INTO runs(id,state) VALUES (?,?)", (run.run_id, self._serialize_run(run)))
 
     def get(self, run_id: str) -> OfficeRun:
         """유효한 ID로 저장된 상태만 읽어 경로 조작을 방지한다."""
@@ -55,7 +91,7 @@ class RunStore:
             row = conn.execute("SELECT state FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise KeyError("실행을 찾을 수 없습니다.")
-        return OfficeRun.model_validate_json(row[0])
+        return self._deserialize_run(row[0])
 
     def list_runs(self) -> list[dict]:
         """로컬 관찰 화면에서 최근 실행을 다시 열 수 있게 목록을 제공한다."""
@@ -63,7 +99,7 @@ class RunStore:
             rows = conn.execute("SELECT state FROM runs ORDER BY rowid DESC LIMIT 100").fetchall()
         return [{"run_id": r.run_id, "status": r.status, "mode": r.request.mode,
                  "request": r.request.request, "updated_at": r.updated_at}
-                for r in (OfficeRun.model_validate_json(row[0]) for row in rows)]
+                for r in (self._deserialize_run(row[0]) for row in rows)]
 
     @contextmanager
     def operation(self, run_id: str):
@@ -85,7 +121,7 @@ class RunStore:
         """각 단계 완료 직후 스냅샷을 저장한다."""
         run.updated_at = now()
         with self.connect() as conn:
-            conn.execute("UPDATE runs SET state=? WHERE id=?", (run.model_dump_json(), run.run_id))
+            conn.execute("UPDATE runs SET state=? WHERE id=?", (self._serialize_run(run), run.run_id))
 
     def event(self, run_id: str, kind: str, **payload) -> None:
         """발화·업무·도구·검증·승인을 같은 실행의 순서 있는 이벤트로 남긴다."""

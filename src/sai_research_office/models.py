@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 
 def now() -> str:
@@ -51,6 +51,10 @@ class OfficeRequest(Contract):
         description='반드시 검증되어야 하는 항목명. 자료 부족·미지원이어도 이 항목은 최종 진행을 차단한다')
     required_research_topics: list[str] = Field(default_factory=list,
         description='설명까지 완료해야 하는 필수 주제 ID. 선택 주제의 설명 미완료는 한계로 남기고 진행한다')
+
+    mock_fault_test: bool = False
+
+    _persisted_extras: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def valid_agents(self):
@@ -109,11 +113,18 @@ class OfficeRun(Contract):
     request: OfficeRequest
     status: Literal["planning", "awaiting_plan_approval", "ready", "researching", "verifying",
                     "writing", "awaiting_final_approval", "needs_revision", "completed",
-                    "budget_exhausted", "guard_failed", "failed"] = "planning"
+                    "budget_exhausted", "guard_failed", "failed", "interrupted"] = "planning"
     created_at: str = Field(default_factory=now)
     updated_at: str = Field(default_factory=now)
     revision: int = 1
     research_round: int = 0
+    current_stage: str | None = None
+    current_task: dict[str, str] | None = None
+    resume_status: str | None = None
+    completed_tasks: list[str] = Field(default_factory=list)
+    retry_counts: dict[str, int] = Field(default_factory=dict)
+    mock_fault_released: bool = False
+    mock_fault_injection_count: int = 0
     organization: dict[str, Any] = Field(default_factory=dict)
     agent_states: dict[str, dict] = Field(default_factory=dict)
     meetings: list[dict] = Field(default_factory=list)
@@ -138,3 +149,5 @@ class OfficeRun(Contract):
         "total_tokens": 0, "execution_seconds": 0.0,
     })
     error: dict | None = None
+
+    _persisted_extras: dict[str, Any] = PrivateAttr(default_factory=dict)

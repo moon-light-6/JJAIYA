@@ -1,0 +1,51 @@
+{
+  "run": {
+    "id": "RUN-0412",
+    "condition": "C",
+    "request": "주성엔지니어링과 심텍의 재무 건전성 비교",
+    "total": "05:18",
+    "mode": "시연 데이터 · 실제 실행 아님"
+  },
+  "nodes": [
+    { "id": "user", "label": "사용자", "role": "user" },
+    { "id": "leader", "label": "AI 리더", "role": "leader" },
+    { "id": "c_head", "label": "수집팀 부서장", "role": "head", "team": "collect" },
+    { "id": "c_m1", "label": "구성원 A", "role": "member", "team": "collect" },
+    { "id": "c_m2", "label": "구성원 B", "role": "member", "team": "collect" },
+    { "id": "r_head", "label": "작성팀 부서장", "role": "head", "team": "report" },
+    { "id": "r_m1", "label": "구성원 A", "role": "member", "team": "report" },
+    { "id": "guard", "label": "Hybrid Agent Guard", "role": "guard" }
+  ],
+  "edges": [
+    { "from": "user", "to": "leader" },
+    { "from": "leader", "to": "c_head" },
+    { "from": "leader", "to": "r_head" },
+    { "from": "c_head", "to": "c_m1" },
+    { "from": "c_head", "to": "c_m2" },
+    { "from": "r_head", "to": "r_m1" }
+  ],
+  "events": [
+    { "t": "00:00", "type": "request", "from": "user", "to": "leader", "text": "재무 건전성 비교 요청", "stageIndex": 0 },
+    { "t": "00:02", "type": "meeting", "id": "MTG-01", "participants": ["leader", "c_head", "r_head"], "text": "요청 공유 · 의견 제시", "stageIndex": 0 },
+    { "t": "00:04", "type": "decision", "from": "leader", "id": "MTG-01", "text": "수익성·재무 건전성 2개 축으로 계획 확정", "stageIndex": 0 },
+    { "t": "00:06", "type": "command", "from": "leader", "to": "c_head", "id": "TASK-01", "text": "기업별 재무제표 수집", "stageIndex": 1 },
+    { "t": "00:09", "type": "guard", "point": 1, "target": ["leader", "c_head"], "result": "pass", "python": "형식·권한 통과", "llm": "요청 대상 2개사 포함", "stageIndex": 1 },
+    { "t": "00:15", "type": "command", "from": "c_head", "to": "c_m1", "id": "TASK-02", "text": "주성엔지니어링 재무제표", "stageIndex": 1 },
+    { "t": "00:16", "type": "command", "from": "c_head", "to": "c_m2", "id": "TASK-03", "text": "심텍 재무제표", "stageIndex": 1 },
+    { "t": "00:20", "type": "tool", "from": "c_m1", "tool": "DB", "text": "재무제표 DB 조회 중", "stageIndex": 1 },
+    { "t": "00:22", "type": "tool", "from": "c_m2", "tool": "XML", "text": "공시 원문 조회 중", "stageIndex": 1 },
+    { "t": "01:20", "type": "report", "from": "c_m1", "to": "c_head", "id": "TASK-02", "text": "주성엔지니어링 수치 보고", "stageIndex": 1 },
+    { "t": "01:36", "type": "report", "from": "c_m2", "to": "c_head", "id": "TASK-03", "text": "심텍 영업이익률 12.4% (출처 2023)", "stageIndex": 1 },
+    { "t": "01:50", "type": "report", "from": "c_head", "to": "leader", "text": "수집 결과 종합 보고", "stageIndex": 1 },
+    { "t": "02:12", "type": "guard", "point": 2, "target": ["c_head", "leader"], "result": "retry", "ref": "G2-02", "python": "재계산 4.1% ≠ 보고 12.4%", "llm": "요청 기간 2024 ≠ 근거 2023", "leader_judgment": "2024 기준으로 재수집 지시", "bookmark": true, "stageIndex": 1 },
+    { "t": "02:40", "type": "meeting", "id": "MTG-02", "participants": ["leader", "c_head", "r_head"], "text": "2024 기준 재수집 지시 · 작성 준비", "stageIndex": 2 },
+    { "t": "02:41", "type": "retry", "from": "leader", "to": "c_m2", "id": "TASK-03", "text": "2024 사업보고서로 재수집", "stageIndex": 2 },
+    { "t": "03:31", "type": "report", "from": "c_m2", "to": "c_head", "id": "TASK-03", "text": "수정: 4.1% (출처 2024)", "stageIndex": 2 },
+    { "t": "03:44", "type": "guard", "point": 2, "target": ["c_head", "leader"], "result": "pass", "python": "계산값 재확인", "llm": "요청 기준과 근거 일치", "stageIndex": 2 },
+    { "t": "03:50", "type": "command", "from": "leader", "to": "r_head", "id": "TASK-05", "text": "보고서 작성", "stageIndex": 3 },
+    { "t": "04:00", "type": "command", "from": "r_head", "to": "r_m1", "id": "TASK-06", "text": "분석·해석 초안", "stageIndex": 3 },
+    { "t": "04:50", "type": "report", "from": "r_head", "to": "leader", "text": "최종 보고서 초안 제출", "stageIndex": 3 },
+    { "t": "05:05", "type": "guard", "point": 3, "target": ["r_head", "leader"], "result": "pass", "python": "수치·인용 확인", "llm": "요구사항·결론 일관성", "stageIndex": 3 },
+    { "t": "05:18", "type": "approve", "from": "leader", "to": "user", "id": "APV-01", "text": "최종 보고서 승인 및 제공", "stageIndex": 3 }
+  ]
+}

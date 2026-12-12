@@ -14,7 +14,23 @@ let pollTimer = null;
 let currentRun = null;
 let planActionBusy = false;
 let planDecisionUncertain = false;
+let selectedReportKey = '';
+let selectedReportAgentId = '';
+let detailViewOpen = false;
+let activeDetailTab = 'organization';
+let replayMode = false;
+let replayPlaying = false;
+let replayIndex = -1;
+let replayTimer = null;
+let replayIntervalMs = 1000;
+let activityFilter = 'all';
+let lastTransferSeq = null;
+let finalActionBusy = false;
+let finalDecisionUncertain = false;
+let finalReportText = '';
+let finalReportLoadedFor = '';
 const planDecisionIds = new Map();
+const finalDecisionIds = new Map();
 
 // Office 화면은 서버에서 단일 HTML·JS 경로로 제공되므로 Figma 원본 SVG를 데이터 URL로 연결한다.
 const icons = {
@@ -233,7 +249,15 @@ async function loadRecentRuns() {
     const response = await fetch('/api/office/runs', {method: 'GET', headers: {Accept: 'application/json'}});
     if (!response.ok) throw new Error('최근 채팅을 불러오지 못했습니다.');
     const runs = await response.json();
-    renderRuns(Array.isArray(runs) ? runs : []);
+    const savedRuns = Array.isArray(runs) ? runs : [];
+    renderRuns(savedRuns);
+    const requestedRunId = new URLSearchParams(window.location.search || '').get('run_id');
+    if (!requestedRunId) {
+      const latestRun = savedRuns
+        .filter(run => run && run.run_id)
+        .sort((left, right) => Date.parse(right.updated_at || right.created_at || '') - Date.parse(left.updated_at || left.created_at || ''))[0];
+      if (latestRun) showRun(latestRun.run_id);
+    }
   } catch {
     const error = document.createElement('p');
     error.className = 'history-empty';
@@ -353,6 +377,8 @@ function createText(tag, className, value) {
 
 const setLegacyScreen = setScreen;
 setScreen = function(screen) {
+  $('app-shell').classList.toggle('is-running', screen === 'progress');
+  $('workspace').classList.toggle('is-running', screen === 'progress');
   if (screen !== 'progress') {
     $('screen-progress').hidden = true;
     setLegacyScreen(screen);
@@ -363,8 +389,8 @@ setScreen = function(screen) {
   $('screen-progress').hidden = false;
   $('back-to-chat').hidden = false;
   $('back-to-chat').textContent = '← 새 채팅';
-  $('page-eyebrow').textContent = '실행 진행';
-  $('page-title').textContent = '멀티에이전트 실행 진행';
+  $('page-eyebrow').textContent = 'SAI RESEARCH OFFICE / DEMO';
+  $('page-title').textContent = '연구 워크스페이스';
   $('topbar-title').textContent = '실행 진행';
   window.scrollTo(0, 0);
 };
@@ -438,20 +464,889 @@ function renderEvents() {
   }
 }
 
+function reportPhaseLabel(phase, taskKind) {
+  if (taskKind === 'numeric') return '재무 수치 개별 보고';
+  if (taskKind === 'document') return '문서 조사 개별 보고';
+  return ({research_report: '조사 보고', writing_report: '작성 업무 보고'}[phase] || phase || '업무 보고');
+}
+
+function reportEntryKey(entry) {
+  return [entry.agent_id, entry.phase, entry.revision || '', entry.round || '', entry.speech || ''].join('|');
+}
+
+function matchingReportEvent(agentId, phase, revision, speech) {
+  return runEvents.find(event => event.kind === 'agent_message' && event.agent_id === agentId &&
+    event.phase === phase && (!revision || !event.revision || event.revision === revision) &&
+    (speech === undefined || event.message?.speech === speech));
+}
+
+function buildReportEntries(run) {
+  const entries = [];
+  for (const record of run.department_reports || []) {
+    for (const report of record.worker_reports || []) {
+      const entry = {
+        ...report, agent_id: report.agent_id, phase: 'research_report',
+        revision: record.revision, round: record.round, report_kind: 'individual'
+      };
+      const event = matchingReportEvent(entry.agent_id, entry.phase, entry.revision, entry.speech);
+      entries.push({...entry, event, created_at: event?.created_at || '', seq: Number(event?.seq) || 0});
+    }
+    if (record.speech && record.agent_id) {
+      const phase = record.agent_id === 'F' ? 'writing_report' : (record.phase || 'department_report');
+      const entry = {...record, phase, report_kind: 'individual'};
+      const event = matchingReportEvent(entry.agent_id, phase, entry.revision, entry.speech);
+      entries.push({...entry, event, created_at: event?.created_at || '', seq: Number(event?.seq) || 0});
+    }
+  }
+  for (const event of runEvents) {
+    if (event.kind !== 'agent_message' || !['research_report', 'writing_report'].includes(event.phase)) continue;
+    const speech = event.message?.speech;
+    if (!speech) continue;
+    const exists = entries.some(entry => entry.agent_id === event.agent_id && entry.phase === event.phase &&
+      entry.speech === speech && (!entry.revision || !event.revision || entry.revision === event.revision));
+    if (!exists) entries.push({
+      agent_id: event.agent_id, department: event.department, phase: event.phase,
+      revision: event.revision, speech, questions: event.message?.questions || [],
+      evidence_ids: event.message?.evidence_ids || [], report_kind: 'individual',
+      event, created_at: event.created_at || '', seq: Number(event.seq) || 0, origin: event.origin
+    });
+  }
+  return entries.sort((a, b) => (Number(a.revision) || 0) - (Number(b.revision) || 0) ||
+    (a.seq && b.seq ? a.seq - b.seq : (Number(a.round) || 0) - (Number(b.round) || 0)));
+}
+
+function reportTaskLabel(taskId) {
+  const match = String(taskId || '').match(/:r\d+:(.+):([BCDEF]):\d+$/);
+  const phase = match?.[1] || '';
+  const round = phase.match(/^(numeric|document)_research_round_(\d+)$/);
+  if (round) return (round[1] === 'numeric' ? '재무 수치 조사' : '문서 조사') + ' · ' + round[2] + '회차';
+  return ({research_report: '조사 내용 보고', writing_report: '작성 업무 보고',
+    select_scope: '조사 범위 선정', build_plan: '계획 수립', verify_findings: '조사 결과 검증',
+    verify_report: '보고서 검증', write_report: '보고서 작성'}[phase] || phase || '업무 ID 기록');
+}
+
+function agentStatusLabel(run, agentId) {
+  const state = run.agent_states?.[agentId] || {};
+  if (state.status === 'working') return '작업 중';
+  if (state.status === 'failed') return '실패';
+  const tasks = runEvents.filter(event => event.agent_id === agentId && event.kind.startsWith('agent_task_'));
+  const latestTask = tasks[tasks.length - 1];
+  if (latestTask?.kind === 'agent_task_failed') return '실패';
+  if (latestTask?.kind === 'agent_task_started') return '작업 중';
+  if (state.status === 'standby') return state.completed_tasks ? '대기 · 완료 ' + state.completed_tasks + '건' : '대기';
+  if (state.status) return String(state.status);
+  if (latestTask?.kind === 'agent_task_completed') return '작업 완료';
+  return '상태 기록 없음';
+}
+
+function appendReportMeta(container, label) {
+  container.append(createText('span', 'report-meta-chip', label));
+}
+
+function renderReports(run) {
+  const entries = buildReportEntries(run);
+  const departments = run.organization?.departments || {};
+  const departmentForAgent = {};
+  for (const [key, department] of Object.entries(departments)) {
+    for (const id of [department.leader, ...(department.members || [])].filter(Boolean)) departmentForAgent[id] = department.name || key;
+  }
+  for (const entry of entries) entry.department = entry.department || departmentForAgent[entry.agent_id] || '소속 정보 없음';
+
+  if (!selectedReportKey && !selectedReportAgentId && entries.length) {
+    selectedReportKey = reportEntryKey(entries[entries.length - 1]);
+    selectedReportAgentId = entries[entries.length - 1].agent_id;
+  }
+  let selected = entries.find(entry => reportEntryKey(entry) === selectedReportKey) || null;
+  if (!selected && selectedReportAgentId) {
+    selected = entries.filter(entry => entry.agent_id === selectedReportAgentId).at(-1) || null;
+    if (selected) selectedReportKey = reportEntryKey(selected);
+  }
+
+  const directory = $('report-directory');
+  directory.replaceChildren();
+  const renderMember = (agentId, departmentName, isLeader) => {
+    const group = createText('section', 'report-department-group', '');
+    if (isLeader) group.append(createText('h5', 'report-department-label', departmentName));
+    const agentEntries = entries.filter(entry => entry.agent_id === agentId);
+    const row = createText('div', 'report-member-row', '');
+    const button = createText('button', 'report-member-button', '');
+    button.type = 'button';
+    button.setAttribute('aria-pressed', String(selectedReportAgentId === agentId));
+    button.append(createText('span', '', agentNames[agentId] || agentId));
+    button.append(createText('span', 'report-member-state', (agentEntries.length ? '보고 ' + agentEntries.length + '건' : '보고 없음') + ' · ' + agentStatusLabel(run, agentId)));
+    button.addEventListener('click', () => {
+      selectedReportAgentId = agentId;
+      const latest = agentEntries[agentEntries.length - 1];
+      selectedReportKey = latest ? reportEntryKey(latest) : '';
+      renderReports(run);
+    });
+    row.append(button);
+    const memberTasks = runEvents.filter(event => event.agent_id === agentId && event.kind.startsWith('agent_task_'));
+    const latestMemberTask = memberTasks[memberTasks.length - 1];
+    if (latestMemberTask) row.append(createText('p', 'report-detail-meta', '최근 업무 · ' + reportTaskLabel(latestMemberTask.task_id)));
+    else row.append(createText('p', 'report-detail-meta', '업무 배정 이벤트 없음'));
+    if (agentEntries.length > 1) {
+      const choices = createText('div', 'report-entry-list', '');
+      for (const entry of agentEntries) {
+        const choice = createText('button', 'report-entry-button', reportPhaseLabel(entry.phase, entry.task_kind) +
+          ' · r' + (entry.revision || '?') + (entry.round ? ' / ' + entry.round + '회차' : ''));
+        choice.type = 'button';
+        choice.setAttribute('aria-pressed', String(reportEntryKey(entry) === selectedReportKey));
+        choice.addEventListener('click', () => {
+          selectedReportAgentId = agentId;
+          selectedReportKey = reportEntryKey(entry);
+          renderReports(run);
+        });
+        choices.append(choice);
+      }
+      row.append(choices);
+    }
+    group.append(row);
+    return group;
+  };
+
+  const managerId = run.organization?.human_manager || 'A';
+  directory.append(renderMember(managerId, '사람 총괄', true));
+  for (const [key, department] of Object.entries(departments)) {
+    const group = createText('section', 'report-department-group', '');
+    group.append(createText('h5', 'report-department-label', department.name || key));
+    for (const id of [department.leader, ...(department.members || [])].filter(Boolean)) group.append(renderMember(id, department.name || key, false));
+    directory.append(group);
+  }
+
+  const detailTitle = $('report-detail-title');
+  const detailMeta = $('report-detail-meta');
+  const detailBody = $('report-detail-body');
+  const metaList = $('report-detail-meta-list');
+  metaList.replaceChildren();
+  if (selected) {
+    detailTitle.textContent = agentNames[selected.agent_id] || selected.agent_id;
+    const taskLabel = reportPhaseLabel(selected.phase, selected.task_kind);
+    detailMeta.textContent = [selected.department, taskLabel, selected.revision && '수정 회차 ' + selected.revision,
+      selected.round && '조사 ' + selected.round + '회차', selected.created_at ? formatUpdatedAt(selected.created_at) : '보고 시각 데이터 없음'].filter(Boolean).join(' · ');
+    detailBody.textContent = selected.speech || '';
+    appendReportMeta(metaList, selected.event?.origin === 'mock' || run.request?.mode === 'mock' ? 'Mock 실행' : '실제 실행');
+    for (const evidenceId of selected.evidence_ids || []) appendReportMeta(metaList, '근거 ID · ' + evidenceId);
+    for (const question of selected.questions || []) appendReportMeta(metaList, '질문 · ' + (question.text || question));
+    if (!selected.speech) detailBody.textContent = '저장된 보고 내용이 없습니다.';
+  } else {
+    detailTitle.textContent = selectedReportAgentId ? (agentNames[selectedReportAgentId] || selectedReportAgentId) + ' · 보고 없음' : '구성원 보고 대기';
+    detailMeta.textContent = selectedReportAgentId ? '서버에 저장된 해당 구성원의 보고 데이터가 없습니다.' : '';
+    detailBody.textContent = selectedReportAgentId ? '보고가 등록되면 이 영역에서 원문과 실제 보고 시각을 확인할 수 있습니다.' : '실제 구성원 보고가 저장되면 여기에 표시됩니다.';
+  }
+
+  const compiled = $('compiled-report-list');
+  compiled.replaceChildren();
+  const compiledRecords = (run.department_reports || []).filter(record => Array.isArray(record.worker_reports));
+  if (!compiledRecords.length) compiled.append(createText('p', 'report-empty', '저장된 부서 취합 기록이 없습니다.'));
+  for (const record of compiledRecords) {
+    const leader = agentNames[record.agent_id] || record.agent_id || '반장 정보 없음';
+    const card = createText('article', 'compiled-report-card', '');
+    card.append(createText('h4', 'report-subheading', (departmentForAgent[record.agent_id] || '부서') + ' · ' + leader + ' 취합 기록'));
+    const workers = record.worker_reports || [];
+    card.append(createText('p', 'report-detail-meta', '저장된 구성원 보고 ' + workers.length + '건 · 수정 회차 ' + (record.revision || '기록 없음') +
+      (record.round ? ' · 조사 ' + record.round + '회차' : '')));
+    card.append(createText('p', 'report-panel-intro', '백엔드 저장 구조에는 별도 반장 요약문 필드가 없습니다. worker_reports에 기록된 개별 응답을 취합 묶음으로 표시합니다.'));
+    for (const worker of workers) {
+      const item = createText('div', 'leader-review-card', '');
+      item.append(createText('strong', '', (agentNames[worker.agent_id] || worker.agent_id) + ' · ' + reportPhaseLabel('', worker.task_kind)));
+      item.append(createText('p', 'report-body', worker.speech || '저장된 원문 응답이 없습니다.'));
+      const reportEvent = matchingReportEvent(worker.agent_id, 'research_report', record.revision, worker.speech);
+      item.append(createText('p', 'report-detail-meta', reportEvent?.created_at ? formatUpdatedAt(reportEvent.created_at) : '보고 시각 데이터 없음'));
+      card.append(item);
+    }
+    compiled.append(card);
+  }
+
+  const leaderReviews = $('leader-review-list');
+  leaderReviews.replaceChildren();
+  const reviews = (run.agent_reviews || []).filter(review => review.agent_id === 'B');
+  if (!reviews.length) leaderReviews.append(createText('p', 'report-empty', '저장된 B 반장의 검토 산출물이 없습니다.'));
+  for (const review of reviews) {
+    const card = createText('article', 'leader-review-card', '');
+    card.append(createText('h4', 'report-subheading', 'B · 계획 반장 검토 · ' + (review.phase || '단계 정보 없음')));
+    const reviewEvent = matchingReportEvent(review.agent_id, review.phase, review.revision, review.speech);
+    card.append(createText('p', 'report-detail-meta', ['수정 회차 ' + (review.revision || '기록 없음'), review.research_round && '조사 ' + review.research_round + '회차', reviewEvent?.created_at ? formatUpdatedAt(reviewEvent.created_at) : '검토 시각 데이터 없음'].filter(Boolean).join(' · ')));
+    card.append(createText('p', 'report-body', review.speech || '저장된 검토 발언이 없습니다.'));
+    for (const issue of review.issues || []) card.append(createText('p', 'report-body', '검토 이슈 · ' + (issue.detail || JSON.stringify(issue))));
+    leaderReviews.append(card);
+  }
+  for (const meeting of run.meetings || []) {
+    if (!String(meeting.phase || '').startsWith('intermediate')) continue;
+    const card = createText('article', 'leader-review-card', '');
+    card.append(createText('h4', 'report-subheading', '회의 transcript · ' + meeting.phase));
+    card.append(createText('p', 'report-detail-meta', meeting.completed_at ? formatUpdatedAt(meeting.completed_at) : '회의 시각 데이터 없음'));
+    for (const utterance of meeting.transcript || []) {
+      if (!utterance.speech) continue;
+      card.append(createText('p', 'report-body', (agentNames[utterance.agent_id] || utterance.agent_id || '구성원') + ' · ' + utterance.speech));
+    }
+    leaderReviews.append(card);
+  }
+
+  const flow = $('leader-flow');
+  flow.replaceChildren();
+  const relevantKinds = new Set(['task_started', 'task_completed', 'agent_task_started', 'agent_task_completed', 'agent_task_failed',
+    'agent_message', 'meeting_completed', 'research_requested', 'guard_rollback', 'human_message', 'human_question', 'question_deferred']);
+  const flowEvents = runEvents.filter(event => relevantKinds.has(event.kind) &&
+    (event.kind !== 'agent_message' || ['research_report', 'writing_report', 'meeting_research_recommendations'].includes(event.phase)) &&
+    (event.kind !== 'meeting_completed' || String(event.phase || '').startsWith('intermediate')));
+  if (!flowEvents.length) flow.append(createText('p', 'report-empty', '관련 전달 및 검토 이벤트가 없습니다.'));
+  for (const event of flowEvents) {
+    const item = createText('article', 'leader-flow-item', '');
+    const title = eventLabels[event.kind] || event.kind;
+    item.append(createText('strong', '', title + (event.created_at ? ' · ' + formatUpdatedAt(event.created_at) : '')));
+    let description = '';
+    if (event.kind === 'task_started' || event.kind === 'task_completed') {
+      const actor = event.actor ? (agentNames[event.actor] || event.actor) : (departments[event.department]?.name || event.department || '부서');
+      const assignees = (event.assignees || []).map(id => agentNames[id] || id);
+      description = [actor, assignees.length && '담당 · ' + assignees.join(', '), event.work].filter(Boolean).join(' · ');
+    } else if (event.kind.startsWith('agent_task_')) {
+      description = [agentNames[event.agent_id] || event.agent_id, reportTaskLabel(event.task_id), event.task_id].filter(Boolean).join(' · ');
+    } else if (event.kind === 'agent_message') {
+      description = [agentNames[event.agent_id] || event.agent_id, event.message?.speech].filter(Boolean).join(' · ');
+    } else if (event.kind === 'meeting_completed') {
+      description = '실제 회의 기록 · 참여 발화 ' + ((event.speakers || []).length || '정보 없음') + '명';
+    } else if (event.kind === 'research_requested') {
+      description = '추가 조사 대상 · ' + JSON.stringify(event.targets || {});
+    } else if (event.kind === 'guard_rollback') description = event.feedback || '';
+    else if (event.kind === 'human_message') description = [agentNames[event.recipient] || event.recipient, event.text].filter(Boolean).join(' · ');
+    else if (event.kind === 'human_question' || event.kind === 'question_deferred') description = [event.from, '→', event.to, event.text].filter(Boolean).join(' ');
+    item.append(createText('p', '', description));
+    flow.append(item);
+  }
+}
+
+function actualOrgStructure(run) {
+  const org = run.organization || {};
+  const departments = Object.entries(org.departments || {}).map(([key, department]) => ({
+    key, name: department.name || key, leader: department.leader || '', members: department.members || []
+  }));
+  return {managerId: org.human_manager || '', departments};
+}
+
+function replayEvents() {
+  return replayMode ? runEvents.slice(0, Math.max(0, replayIndex) + 1) : runEvents;
+}
+
+function eventAgentIds(event) {
+  return [event.agent_id, event.actor, event.from, event.to, event.recipient, ...(event.assignees || [])].filter(Boolean);
+}
+
+function eventSpeech(event) {
+  return event.message?.speech || event.text || event.feedback || event.work || event.detail || '';
+}
+
+function eventRoute(event) {
+  if (event.kind === 'human_message' && (event.actor || event.from) && event.recipient) return {from: event.actor || event.from, to: event.recipient, text: event.text || ''};
+  if (['human_question', 'question_deferred'].includes(event.kind) && event.from && event.to) return {from: event.from, to: event.to, text: event.text || ''};
+  if (event.kind === 'agent_message' && event.agent_id && (event.recipient || event.to)) return {from: event.agent_id, to: event.recipient || event.to, text: event.message?.speech || ''};
+  if (event.kind === 'task_started' && event.actor && event.assignees?.length) return {from: event.actor, to: event.assignees, text: event.work || ''};
+  return null;
+}
+
+function displayAgentState(value) {
+  return ({working: '작업 중', standby: '대기', failed: '실패', completed: '작업 완료'})[value] || value || '';
+}
+
+function statusFromEvents(id, events, run) {
+  const related = events.filter(event => event.agent_id === id || event.actor === id || event.assignees?.includes(id));
+  const latest = related.at(-1);
+  if (!latest) return replayMode ? '이전 활동 없음' : displayAgentState(run.agent_states?.[id]?.status) || '대기';
+  if (latest.kind === 'agent_task_failed' || latest.kind === 'task_failed' || latest.kind === 'agent_turn_failed') return '실패';
+  if (latest.kind === 'agent_task_started' || latest.kind === 'task_started' || latest.kind === 'agent_turn_started') return '작업 중';
+  if (latest.kind === 'agent_task_completed' || latest.kind === 'task_completed' || latest.kind === 'agent_turn_completed') return '작업 완료';
+  if (latest.kind === 'agent_message') return '보고 기록';
+  return displayAgentState(run.agent_states?.[id]?.status) || '이벤트 기록';
+}
+
+function stageTitle(group, run, currentEvent) {
+  if (group === 1) {
+    if (replayMode && currentEvent && ['meeting_started', 'meeting_completed', 'meeting'].includes(currentEvent.kind) && (currentEvent.phase === 'planning' || currentEvent.stage === 'planning')) return '전체 회의 시작';
+    return run.status === 'planning' ? '전체 회의 시작' : 'AI 리더 계획 수립';
+  }
+  if (group === 2) return !replayMode && run.status === 'verifying' ? '수집 결과 검증' : '수집 결과 취합·보고';
+  if (group === 3) return '중간 회의·보완 결정';
+  if (group === 4) {
+    if (replayMode && currentEvent?.stage === 'final' && currentEvent.kind === 'human_decision') return '보고서 승인 완료';
+    if (replayMode && currentEvent?.kind === 'approval_requested' && currentEvent.stage === 'final') return '최종 보고서 승인 대기';
+    return run.status === 'awaiting_final_approval' ? '최종 보고서 승인 대기' : run.status === 'completed' ? '보고서 승인 완료' : '보고서 작성·검증';
+  }
+  return '실행 활동';
+}
+
+function appendActivityAgent(parent, id, department, isLeader, isHuman, events, run, currentEvent) {
+  if (!id) return;
+  const state = statusFromEvents(id, events, run);
+  const latest = [...events].reverse().find(event => eventAgentIds(event).includes(id));
+  const active = Boolean(currentEvent && eventAgentIds(currentEvent).includes(id));
+  const verifying = id === 'E' && currentEvent && /guard|verif|review/i.test(currentEvent.kind || '');
+  const statusClass = /실패|failed|error/i.test(state) ? ' is-failed' : /완료|통과|completed|done/i.test(state) ? ' is-completed' : /작업 중|진행|working|running/i.test(state) ? ' is-working' : '';
+  const card = createText('article', 'activity-agent' + (isHuman ? ' is-human' : '') + statusClass + (verifying ? ' is-verifying' : '') + (active ? ' is-active' : ''), '');
+  card.dataset.agentId = id;
+  const head = createText('div', 'activity-agent-head', '');
+  const glyphs = {A: '♙', B: '✦', C: '⌕', D: '▤', E: '✓', F: '✎'};
+  const circle = createText('span', 'agent-node-circle', '');
+  circle.setAttribute('aria-hidden', 'true');
+  circle.append(createText('span', 'agent-node-glyph', glyphs[id] || '•'));
+  head.append(createText('strong', '', agentNames[id] || id));
+  const status = createText('span', 'activity-agent-status', isHuman ? '사용자' : state);
+  head.replaceChildren(circle, head.children[0], status);
+  card.append(head, createText('p', 'activity-agent-role', (department ? department + ' · ' : '') + (agentRoles[id] || (isLeader ? '부서 반장' : '구성원 역할 정보 없음'))));
+  const taskEvent = [...events].reverse().find(event => (event.agent_id === id || event.assignees?.includes(id)) && (event.work || event.task_id));
+  if (taskEvent) card.append(createText('p', 'activity-agent-task', taskEvent.work || reportTaskLabel(taskEvent.task_id)));
+  if (latest?.kind === 'agent_message' && latest.message?.speech) card.append(createText('p', 'activity-agent-quote', '“' + latest.message.speech + '”'));
+  else if (latest && ['human_message', 'human_question', 'question_deferred'].includes(latest.kind) && latest.text) card.append(createText('p', 'activity-agent-quote', '전달 · ' + latest.text));
+  parent.append(card);
+}
+
+function renderGuardSummary(run, events) {
+  const container = $('activity-guard-summary');
+  container.replaceChildren();
+  const records = guardRecordsForView(run, events);
+  const latest = records.at(-1);
+  container.append(createText('span', 'guard-node-circle', '◇'));
+  container.append(createText('strong', '', 'Hybrid Agent Guard'));
+  const pythonPassed = latest?.python?.passed;
+  const llmPassed = latest?.llm?.passed;
+  container.append(createText('span', pythonPassed === true ? 'is-passed' : pythonPassed === false ? 'is-error' : '', 'Python 검증 · ' + (latest?.python ? (pythonPassed ? '통과' : '오류 발견') : '대기')));
+  container.append(createText('span', llmPassed === true ? 'is-passed' : llmPassed === false ? 'is-error' : '', 'E 독립 LLM · ' + (latest?.llm?.executed ? (llmPassed ? '통과' : '오류 발견') : latest ? '미실행' : '대기')));
+}
+
+function renderVerificationPoints(run, events, currentGroup) {
+  const list = $('verification-points-list');
+  list.replaceChildren();
+  const records = guardRecordsForView(run, events);
+  const points = [
+    {stage: 'plan', title: '① 계획·명령'},
+    {stage: 'collection', title: '② 수집·보고'},
+    {stage: 'report', title: '③ 최종 산출물'}
+  ];
+  for (const point of points) {
+    const status = guardPointStatus(records, point.stage, currentGroup);
+    const row = createText('div', 'verification-point', '');
+    row.append(createText('strong', '', point.title));
+    row.append(createText('span', status === '통과' ? 'is-passed' : status === '오류 발견' ? 'is-error' : status === '진행' ? 'is-active' : '', status));
+    list.append(row);
+  }
+}
+
+const runStageGroups = [
+  {name: '전체 회의', title: '전체 회의'},
+  {name: '부서별 실행', title: '부서별 실행'},
+  {name: '중간 회의', title: '중간 회의'},
+  {name: '결과 생성 및 승인', title: '결과 생성 및 승인'}
+];
+
+function stageGroupFromEvent(event) {
+  if (!event) return 0;
+  const stage = String(event.stage || '').toLowerCase();
+  const phase = String(event.phase || '').toLowerCase();
+  const task = String(event.task_id || event.work || '').toLowerCase();
+  if (stage === 'plan' || stage === 'planning' || ['planning', 'build_plan', 'select_scope'].includes(phase) || /planning|build_plan/.test(task)) return 1;
+  if (stage === 'collection' || stage === 'research' || phase === 'collection' || /numeric_research|document_research|research_report|researching/.test(phase + ' ' + task)) return 2;
+  if (phase.startsWith('intermediate') || stage === 'intermediate' || ['guard_rollback', 'research_requested'].includes(event.kind)) return 3;
+  if (stage === 'report' || ['writing', 'writing_report', 'write_report', 'verify_report'].includes(phase) || /write_report|verify_report/.test(task) || event.kind === 'verification_result' || event.stage === 'final') return 4;
+  if (event.kind === 'meeting_started' || event.kind === 'meeting_completed' || event.kind === 'meeting') {
+    if (phase === 'planning' || stage === 'planning') return 1;
+    if (phase.startsWith('intermediate') || stage.startsWith('intermediate')) return 3;
+  }
+  if (event.kind === 'approval_requested') return event.stage === 'plan' ? 1 : event.stage === 'final' ? 4 : 0;
+  if (event.kind === 'human_decision') return event.stage === 'plan' ? 1 : event.stage === 'final' ? 4 : 0;
+  if (event.kind === 'guard_checked') return event.stage === 'plan' ? 1 : event.stage === 'collection' ? 2 : event.stage === 'report' ? 4 : 0;
+  const department = String(event.department || '').toLowerCase();
+  if (department === 'planning') return 1;
+  if (department === 'research') return 2;
+  if (department === 'verification') return 3;
+  if (department === 'writing') return 4;
+  return 0;
+}
+
+function stageGroupFromStatus(status) {
+  return ({planning: 1, awaiting_plan_approval: 1, ready: 2, researching: 2, verifying: 2,
+    needs_revision: 3, writing: 4, awaiting_final_approval: 4, completed: 4})[status] || 0;
+}
+
+function runStageGroup(run, events) {
+  if (replayMode) {
+    for (const event of [...events].reverse()) {
+      const group = stageGroupFromEvent(event);
+      if (group) return group;
+    }
+    return 0;
+  }
+  const statusGroup = stageGroupFromStatus(run.status);
+  if (statusGroup) return statusGroup;
+  for (const event of [...events].reverse()) {
+    const group = stageGroupFromEvent(event);
+    if (group) return group;
+  }
+  return 0;
+}
+
+function guardRecordsForView(run, events) {
+  if (replayMode) return events.filter(event => event.kind === 'guard_checked');
+  return run.guard_history?.length ? run.guard_history : events.filter(event => event.kind === 'guard_checked');
+}
+
+function guardPointStatus(records, stage, currentGroup) {
+  const check = [...records].reverse().find(record => record.stage === stage);
+  if (check) return check.passed === true ? '통과' : check.passed === false ? '오류 발견' : '진행';
+  const targetGroup = stage === 'plan' ? 1 : stage === 'collection' ? 2 : 4;
+  return currentGroup === targetGroup ? '진행' : '대기';
+}
+
+function eventCategory(event) {
+  const kind = String(event.kind || '').toLowerCase();
+  if (/approval|human_decision/.test(kind)) return 'approval';
+  if (/guard|verif|review|rollback|exhausted/.test(kind)) return 'verification';
+  if (/agent_message|human_message|report|meeting_completed/.test(kind)) return 'report';
+  if (/task|research_requested|assignment/.test(kind)) return 'task';
+  return 'other';
+}
+
+function eventTime(event) {
+  if (!event.created_at) return '시간 정보 없음';
+  const date = new Date(event.created_at);
+  return Number.isNaN(date.getTime()) ? '시간 정보 없음' : date.toLocaleTimeString('ko-KR', {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+}
+
+function setReplayEvent(index) {
+  if (!runEvents.length) return;
+  if (replayTimer) clearTimeout(replayTimer);
+  replayTimer = null;
+  replayMode = true;
+  replayPlaying = false;
+  replayIndex = Math.max(0, Math.min(index, runEvents.length - 1));
+  lastTransferSeq = null;
+  renderActivity(currentRun);
+}
+
+function renderActivity(run) {
+  const events = replayEvents();
+  const canvas = $('agent-canvas');
+  canvas.replaceChildren();
+  const currentEvent = replayMode ? events.at(-1) : runEvents.at(-1);
+  const structure = actualOrgStructure(run);
+  if (!structure.managerId && !structure.departments.length) canvas.append(createText('p', 'event-empty', '서버 응답에 조직 데이터가 없습니다.'));
+  else {
+    const manager = createText('div', 'org-manager-wrap', '');
+    if (structure.managerId) appendActivityAgent(manager, structure.managerId, '사람 총괄', true, true, events, run, currentEvent);
+    canvas.append(manager);
+    const departmentGrid = createText('div', 'org-department-grid', '');
+    departmentGrid.setAttribute('style', '--department-count:' + Math.max(1, structure.departments.length));
+    if (!structure.departments.length) departmentGrid.append(createText('p', 'event-empty', '서버에 등록된 부서가 없습니다.'));
+    for (const department of structure.departments) {
+      const group = createText('section', 'org-department', '');
+      group.append(createText('h4', '', department.name));
+      const people = createText('div', 'org-department-people', '');
+      if (department.leader) appendActivityAgent(people, department.leader, department.name, true, false, events, run, currentEvent);
+      if (department.leader && department.members.length) {
+        const members = createText('div', 'org-member-list', '');
+        for (const id of department.members) appendActivityAgent(members, id, department.name, false, false, events, run, currentEvent);
+        people.append(members);
+      } else {
+        for (const id of department.members) appendActivityAgent(people, id, department.name, false, false, events, run, currentEvent);
+      }
+      if (!department.leader && !department.members.length) people.append(createText('p', 'event-empty', '조직 구성원 정보가 없습니다.'));
+      group.append(people);
+      departmentGrid.append(group);
+    }
+    canvas.append(departmentGrid);
+  }
+
+  const transfer = $('activity-transfer');
+  const route = currentEvent && eventRoute(currentEvent);
+  transfer.replaceChildren();
+  transfer.hidden = !route;
+  if (route) {
+    transfer.className = 'activity-transfer';
+    if (currentEvent.seq !== undefined && lastTransferSeq !== currentEvent.seq) {
+      transfer.classList.add('is-animated');
+      lastTransferSeq = currentEvent.seq;
+    }
+    const receiver = Array.isArray(route.to) ? route.to.map(id => agentNames[id] || id).join(', ') : agentNames[route.to] || route.to;
+    transfer.append(createText('span', 'transfer-route', (agentNames[route.from] || route.from) + ' → ' + receiver));
+    transfer.append(createText('span', 'transfer-line', ''));
+    transfer.append(createText('span', 'transfer-copy', route.text || '저장된 업무 전달 이벤트'));
+  }
+
+  const feed = $('activity-feed');
+  feed.replaceChildren();
+  const currentGroup = runStageGroup(run, events);
+  const stageEntries = events.filter(event => stageGroupFromEvent(event) === currentGroup).slice(-4);
+  if (!currentGroup || !stageEntries.length) feed.append(createText('p', 'event-empty', currentGroup ? '현재 단계에 연결된 실제 발언과 이벤트가 없습니다.' : '기록에서 현재 단계에 해당하는 이벤트를 확인할 수 없습니다.'));
+  for (const event of stageEntries) {
+    const actor = event.agent_id || event.actor || event.from || '';
+    const item = createText('div', 'stage-detail-item', '');
+    item.append(createText('strong', '', [actor && (agentNames[actor] || actor), eventLabels[event.kind] || event.kind].filter(Boolean).join(' · ')));
+    item.append(createText('p', '', eventSpeech(event) || eventDescription(event) || '이 이벤트에는 별도 메시지 payload가 없습니다.'));
+    feed.append(item);
+  }
+
+  const history = $('activity-history');
+  history.replaceChildren();
+  const shownHistory = events.map((event, index) => ({event, index})).filter(({event}) => activityFilter === 'all' || eventCategory(event) === activityFilter);
+  if (!shownHistory.length) history.append(createText('p', 'event-empty', events.length ? '선택한 유형의 이벤트가 없습니다.' : '저장된 실행 이벤트가 없습니다.'));
+  for (const {event, index} of shownHistory) {
+    const category = eventCategory(event);
+    const isGuard = category === 'verification' && /guard/.test(String(event.kind || '').toLowerCase());
+    const isCurrent = replayMode ? index === replayIndex : index === runEvents.length - 1;
+    const item = createText('article', 'activity-history-item' + (isCurrent ? ' is-current' : '') + (isGuard ? ' is-guard' : '') + (category === 'approval' ? ' is-approval' : ''), '');
+    const ordinal = event.seq || index + 1;
+    item.append(createText('time', 'activity-history-time', eventTime(event)));
+    item.append(createText('strong', '', '#' + String(ordinal).padStart(2, '0') + ' · ' + (eventLabels[event.kind] || event.kind || '실행 이벤트')));
+    const routeValue = eventRoute(event);
+    let routeLabel = '';
+    if (routeValue) {
+      const to = Array.isArray(routeValue.to) ? routeValue.to.map(id => agentNames[id] || id).join(', ') : agentNames[routeValue.to] || routeValue.to;
+      routeLabel = (agentNames[routeValue.from] || routeValue.from) + ' → ' + to;
+    } else {
+      const actor = event.agent_id || event.actor || event.from;
+      routeLabel = actor ? agentNames[actor] || actor : '';
+      if (event.to || event.recipient) {
+        const recipient = event.to || event.recipient;
+        routeLabel = [routeLabel, '→', agentNames[recipient] || recipient].filter(Boolean).join(' ');
+      }
+    }
+    const content = [routeLabel, eventSpeech(event) || eventDescription(event)].filter(Boolean).join(' · ');
+    item.append(createText('p', '', content || '이벤트 payload에 표시 문구가 없습니다.'));
+    history.append(item);
+  }
+  document.querySelectorAll('[data-event-filter]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.eventFilter === activityFilter)));
+
+  const timeline = $('event-timeline');
+  timeline.replaceChildren();
+  runEvents.forEach((event, index) => {
+    const category = eventCategory(event);
+    const guard = category === 'verification' && /guard/.test(String(event.kind || '').toLowerCase());
+    const current = replayMode ? index === replayIndex : index === runEvents.length - 1;
+    const marker = createText('button', 'timeline-event' + (current ? ' is-current' : '') + (guard ? ' is-guard' : '') + (category === 'approval' ? ' is-approval' : ''), '');
+    marker.type = 'button';
+    const markerLabel = '#' + (event.seq || index + 1) + ' ' + (eventLabels[event.kind] || event.kind) + ' · ' + eventTime(event);
+    marker.setAttribute('aria-label', markerLabel);
+    marker.setAttribute('aria-current', current ? 'step' : 'false');
+    marker.title = markerLabel;
+    marker.addEventListener('click', () => setReplayEvent(index));
+    timeline.append(marker);
+  });
+
+  const currentEventTitle = $('current-event-title');
+  const currentEventBody = $('current-event-body');
+  if (currentEvent) {
+    const actor = currentEvent.agent_id || currentEvent.actor || currentEvent.from || '';
+    const ordinal = currentEvent.seq || events.length;
+    currentEventTitle.textContent = '#' + String(ordinal).padStart(2, '0') + ' · ' + [actor && (agentNames[actor] || actor), eventLabels[currentEvent.kind] || currentEvent.kind].filter(Boolean).join(' · ');
+    currentEventBody.textContent = eventSpeech(currentEvent) || eventDescription(currentEvent) || '이 이벤트에는 별도 메시지 payload가 없습니다.';
+    $('activity-event-origin').textContent = [currentEvent.origin === 'mock' || run.request?.mode === 'mock' ? 'Mock 기록' : '저장 기록', formatUpdatedAt(currentEvent.created_at)].filter(Boolean).join(' · ');
+  } else {
+    currentEventTitle.textContent = '저장된 이벤트 대기';
+    currentEventBody.textContent = '저장된 이벤트가 없습니다.';
+    $('activity-event-origin').textContent = '';
+  }
+
+  const stageNames = runStageGroups.map(item => item.name);
+  $('activity-stages').replaceChildren(...stageNames.map((name, index) => {
+    const stageIndex = currentGroup - 1;
+    return createText('div', 'stage-step' + (index === stageIndex ? ' is-current' : stageIndex > index ? ' is-past' : ''), name);
+  }));
+  $('current-stage-title').textContent = stageTitle(currentGroup, run, currentEvent);
+  $('activity-mode').textContent = replayMode ? '기록 재생 · 실제 실행 아님' : run.request?.mode === 'mock' ? 'Mock 실행' : run.status === 'awaiting_final_approval' ? '저장된 실행 기록' : terminalStatuses.has(run.status) ? '저장된 실행 기록' : '실시간 실행';
+  $('activity-caption').textContent = replayMode ? '저장된 이벤트를 순서대로 재생하고 있습니다. 실제 실행은 다시 호출되지 않습니다.' : '활성화와 메시지는 서버에 저장된 이벤트를 기준으로 표시합니다.';
+  renderGuardSummary(run, events);
+  renderVerificationPoints(run, events, currentGroup);
+  const activeNames = currentEvent ? [...new Set(eventAgentIds(currentEvent))].map(id => agentNames[id] || id) : [];
+  const footer = $('activity-footer');
+  footer.replaceChildren(
+    createText('span', '', '실행 상태 · ' + (runStatusLabels[run.status] || run.status || '상태 정보 없음')),
+    createText('span', '', '현재 이벤트 참여자 · ' + (activeNames.length ? activeNames.join(', ') : '기록 없음')),
+    createText('span', '', '최근 이벤트 · ' + (currentEvent ? (eventLabels[currentEvent.kind] || currentEvent.kind) : '없음')),
+    createText('span', '', '단계 · ' + (currentGroup ? runStageGroups[currentGroup - 1].name : '기록 없음'))
+  );
+
+  const canReplay = runEvents.length > 0;
+  $('playback-panel').hidden = !canReplay;
+  if (canReplay) {
+    $('playback-mode-label').textContent = replayMode ? '기록 재생 · 실제 실행 아님' : terminalStatuses.has(run.status) || run.status === 'awaiting_final_approval' ? '저장된 기록 · 최신 상태' : '실시간 실행 · 저장 이벤트';
+    $('playback-position').textContent = (replayMode ? Math.max(0, replayIndex + 1) : runEvents.length) + ' / ' + runEvents.length;
+    $('playback-toggle').textContent = replayPlaying ? '일시정지' : '재생';
+    $('playback-prev').disabled = replayMode && replayIndex <= 0;
+    $('playback-next').disabled = replayMode && replayIndex >= runEvents.length - 1;
+  }
+  const awaitingFinal = run.status === 'awaiting_final_approval';
+  $('review-final-button').hidden = !awaitingFinal;
+  $('view-final-report').hidden = run.status !== 'completed';
+}
+
+function detailRecord(title, meta, body, payload) {
+  const card = createText('article', 'detail-record', '');
+  card.append(createText('strong', '', title));
+  if (meta) card.append(createText('p', '', meta));
+  if (body) card.append(createText('p', '', body));
+  if (payload !== undefined) card.append(createText('pre', 'event-payload', JSON.stringify(payload, null, 2)));
+  return card;
+}
+
+function renderDetailedData(run) {
+  const meetings = $('meeting-records');
+  meetings.replaceChildren(createText('h4', '', '저장된 회의 transcript'));
+  const meetingRows = run.meetings || [];
+  if (!meetingRows.length) meetings.append(createText('p', 'report-empty', '저장된 회의 transcript가 없습니다.'));
+  for (const meeting of meetingRows) {
+    const card = createText('article', 'detail-record', '');
+    card.append(createText('strong', '', (meeting.phase || '회의') + (meeting.origin ? ' · ' + meeting.origin : '')));
+    card.append(createText('p', '', meeting.completed_at ? formatUpdatedAt(meeting.completed_at) : '완료 시각 데이터 없음'));
+    const transcript = meeting.transcript || [];
+    if (!transcript.length) card.append(createText('p', '', '저장된 발언이 없습니다.'));
+    for (const [index, utterance] of transcript.entries()) {
+      if (utterance.speech) card.append(createText('p', '', (index + 1) + '. ' + (agentNames[utterance.agent_id] || utterance.agent_id || utterance.speaker || '발언자 정보 없음') + ' · ' + utterance.speech));
+    }
+    meetings.append(card);
+  }
+
+  const verification = $('verification-records');
+  verification.replaceChildren(createText('h4', '', 'Python 및 독립 검증 기록'));
+  const guardHistory = run.guard_history || [];
+  const guardEvents = runEvents.filter(event => event.kind === 'guard_checked');
+  const checks = guardHistory.length ? guardHistory : guardEvents;
+  if (!checks.length) verification.append(createText('p', 'report-empty', '저장된 guard_history 또는 guard_checked 이벤트가 없습니다.'));
+  for (const check of checks) {
+    const python = check.python;
+    const llm = check.llm;
+    const meta = [check.stage, check.checked_at && formatUpdatedAt(check.checked_at), check.attempt && '시도 ' + check.attempt, check.passed !== undefined && (check.passed ? '전체 통과' : '전체 이슈')].filter(Boolean).join(' · ');
+    const card = createText('article', 'detail-record', '');
+    card.append(createText('strong', '', '검증 기록' + (meta ? ' · ' + meta : '')));
+    card.append(createText('p', '', 'Python 검증 · ' + (python ? (python.passed ? '통과' : '이슈') + (python.issues?.length ? ' · ' + python.issues.map(issue => issue.detail || issue.code || JSON.stringify(issue)).join(' / ') : '') : '기록 없음')));
+    card.append(createText('p', '', 'E 독립 LLM 검토 · ' + (llm?.executed ? (llm.passed ? '통과' : '이슈') + (llm.review ? ' · ' + llm.review : '') : '실행 기록 없음')));
+    if (check.artifact_sha256) card.append(createText('p', '', '산출물 SHA-256 · ' + check.artifact_sha256));
+    verification.append(card);
+  }
+  for (const issue of run.verification?.issues || []) verification.append(detailRecord('검증 이슈 · ' + (issue.code || '코드 정보 없음'), [issue.severity, issue.target_key, issue.location].filter(Boolean).join(' · '), issue.detail || '', issue));
+
+  const errors = $('error-records');
+  errors.replaceChildren(createText('h4', '', '오류 및 복구 기록'));
+  const errorEvents = runEvents.filter(event => /failed|rollback|retry|revision|error|rejected|stopped|exhausted/i.test(event.kind || '') || event.kind === 'guard_checked' && event.passed === false);
+  const issues = run.verification?.issues || [];
+  if (!errorEvents.length && !issues.length) errors.append(createText('p', 'report-empty', '저장된 오류, 복구 이벤트 또는 검증 이슈가 없습니다.'));
+  for (const event of errorEvents) errors.append(detailRecord(eventLabels[event.kind] || event.kind, [event.created_at && formatUpdatedAt(event.created_at), event.agent_id && (agentNames[event.agent_id] || event.agent_id), event.stage].filter(Boolean).join(' · '), eventSpeech(event), event));
+  for (const issue of issues) errors.append(detailRecord('검증 이슈 · ' + (issue.code || '코드 정보 없음'), [issue.severity, issue.target_key, issue.location].filter(Boolean).join(' · '), issue.detail || '', issue));
+
+  const allEvents = $('all-event-records');
+  allEvents.replaceChildren(createText('h4', '', '전체 저장 이벤트 · ' + runEvents.length + '건'));
+  if (!runEvents.length) allEvents.append(createText('p', 'report-empty', '저장된 이벤트가 없습니다.'));
+  for (const event of runEvents) {
+    const related = eventAgentIds(event).map(id => agentNames[id] || id);
+    allEvents.append(detailRecord((event.seq ? '#' + event.seq + ' · ' : '') + (eventLabels[event.kind] || event.kind || '이벤트'), [event.created_at && formatUpdatedAt(event.created_at), related.length && related.join(' → ')].filter(Boolean).join(' · '), eventSpeech(event), event));
+  }
+}
+
+function selectDetailTab(tab) {
+  activeDetailTab = tab;
+  document.querySelectorAll('[data-detail-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.detailTab === tab)));
+  document.querySelectorAll('[data-detail-section]').forEach(section => { section.hidden = section.dataset.detailSection !== tab; });
+}
+
+function showRunDetails(tab = activeDetailTab) {
+  if (!currentRun) return;
+  detailViewOpen = true;
+  $('activity-main').hidden = true;
+  $('run-detail-view').hidden = false;
+  selectDetailTab(tab);
+  window.scrollTo(0, 0);
+}
+
+function returnToActivity() {
+  detailViewOpen = false;
+  $('run-detail-view').hidden = true;
+  $('activity-main').hidden = Boolean(currentRun && ['awaiting_plan_approval', 'ready'].includes(currentRun.status));
+  window.scrollTo(0, 0);
+}
+
+function startReplay(index = 0) {
+  if (!runEvents.length) return;
+  if (replayTimer) clearTimeout(replayTimer);
+  lastTransferSeq = null;
+  replayMode = true;
+  replayIndex = Math.max(0, Math.min(index, runEvents.length - 1));
+  replayPlaying = true;
+  renderActivity(currentRun);
+  replayTimer = setTimeout(advanceReplay, replayIntervalMs);
+}
+
+function advanceReplay() {
+  if (!replayPlaying || !replayMode || !currentRun) return;
+  if (replayIndex >= runEvents.length - 1) {
+    replayPlaying = false;
+    renderActivity(currentRun);
+    return;
+  }
+  replayIndex += 1;
+  renderActivity(currentRun);
+  replayTimer = setTimeout(advanceReplay, replayIntervalMs);
+}
+
+function stopReplay() {
+  replayPlaying = false;
+  if (replayTimer) clearTimeout(replayTimer);
+  replayTimer = null;
+  renderActivity(currentRun);
+}
+
+async function openFinalReport(final = false) {
+  if (!currentRun) return;
+  const runId = currentRun.run_id;
+  showRunDetails('final-report');
+  const kind = final ? 'final' : 'draft';
+  $('final-review-title').textContent = final ? '최종 승인 보고서' : '최종 보고서 검토';
+  $('final-review-intro').textContent = final ? '서버가 최종 승인 상태로 반환한 보고서입니다.' : '최종 승인 전에 서버에 저장된 보고서 초안을 확인합니다.';
+  $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : '초안 조회 중';
+  $('final-report-content').textContent = '저장된 보고서 본문을 조회하고 있습니다.';
+  $('final-feedback').textContent = '';
+  $('final-feedback').classList.remove('is-success');
+  $('approve-final').hidden = final;
+  $('recheck-final').hidden = !finalDecisionUncertain;
+  $('final-ack-wrap').hidden = true;
+  if (finalReportLoadedFor === runId + ':' + kind && finalReportText) {
+    $('final-report-content').textContent = finalReportText;
+    updateFinalDecisionUI(currentRun);
+    return;
+  }
+  try {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/report?final=' + String(final), {headers: {Accept: 'text/markdown'}});
+    const body = typeof response.text === 'function' ? await response.text() : (await response.json().catch(() => ({}))).detail || '';
+    if (!response.ok) throw new Error(body || '보고서 조회에 실패했습니다.');
+    finalReportText = body;
+    finalReportLoadedFor = runId + ':' + kind;
+    if (activeRunId === runId) $('final-report-content').textContent = body || '서버가 빈 보고서 본문을 반환했습니다.';
+    $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : '서버 저장 초안';
+    updateFinalDecisionUI(currentRun);
+  } catch (error) {
+    $('final-report-content').textContent = '보고서를 불러오지 못했습니다.';
+    $('final-review-state').textContent = '보고서 조회 실패';
+    $('final-feedback').textContent = error.message || '보고서 조회에 실패했습니다.';
+  }
+}
+
+function updateFinalDecisionUI(run) {
+  const issues = run.verification?.issues || [];
+  const blocking = issues.some(issue => issue.severity === 'blocking');
+  const acknowledge = issues.length > 0;
+  const draftReviewed = finalReportLoadedFor === run.run_id + ':draft' && Boolean(finalReportText.trim());
+  const issueList = $('final-issues');
+  issueList.replaceChildren();
+  for (const issue of issues) issueList.append(createText('p', 'report-empty', [issue.severity, issue.code, issue.detail].filter(Boolean).join(' · ')));
+  $('final-ack-wrap').hidden = run.status !== 'awaiting_final_approval' || !acknowledge;
+  $('approve-final').hidden = run.status !== 'awaiting_final_approval';
+  $('approve-final').disabled = finalActionBusy || finalDecisionUncertain || blocking || !draftReviewed || (acknowledge && !$('final-acknowledge').checked);
+  $('recheck-final').hidden = !finalDecisionUncertain;
+  $('final-review-state').textContent = run.status === 'completed' ? '완료 상태 · 최종 보고서' : blocking ? '차단 수준 검증 이슈 · 승인 불가' : acknowledge ? '검증 이슈 확인 및 인지가 필요합니다.' : '최종 승인 대기';
+}
+
+function finalDecisionId(run) {
+  const key = run.run_id + ':' + (run.revision || 0);
+  if (!finalDecisionIds.has(key)) finalDecisionIds.set(key, (globalThis.crypto?.randomUUID?.() || 'final-' + Date.now() + '-' + Math.random().toString(16).slice(2)));
+  return finalDecisionIds.get(key);
+}
+
+async function recheckFinalStatus() {
+  if (!currentRun) return;
+  try {
+    const snapshot = await loadRunSnapshot(currentRun.run_id);
+    finalDecisionUncertain = false;
+    renderRun(snapshot);
+    await openFinalReport(snapshot.status === 'completed');
+  } catch (error) {
+    $('final-feedback').textContent = error.message || '현재 승인 상태를 조회하지 못했습니다.';
+  }
+}
+
+async function approveFinalReport() {
+  if (!currentRun || currentRun.status !== 'awaiting_final_approval' || finalActionBusy || finalDecisionUncertain) return;
+  const issues = currentRun.verification?.issues || [];
+  if (issues.some(issue => issue.severity === 'blocking')) {
+    $('final-feedback').textContent = '차단 수준 검증 이슈가 있어 최종 승인을 요청하지 않았습니다.';
+    return;
+  }
+  if (issues.length && !$('final-acknowledge').checked) {
+    $('final-feedback').textContent = '남은 검증 이슈를 확인하고 인지 표시를 해 주세요.';
+    return;
+  }
+  const runId = currentRun.run_id;
+  finalActionBusy = true;
+  updateFinalDecisionUI(currentRun);
+  $('final-feedback').textContent = '최종 승인 요청 중';
+  try {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/decisions/final', {
+      method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+      body: JSON.stringify({decision_id: finalDecisionId(currentRun), actor: 'A', approve: true, comment: '', acknowledge_partial: issues.length > 0 && $('final-acknowledge').checked})
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(apiErrorMessage(result, '최종 승인에 실패했습니다.'));
+    const snapshot = await loadRunSnapshot(runId);
+    if (snapshot.status !== 'completed') throw new Error('승인 응답에서 완료 상태를 확인하지 못했습니다. 서버 상태를 다시 조회해 주세요.');
+    finalDecisionUncertain = false;
+    renderRun(snapshot);
+    $('final-feedback').textContent = '최종 승인이 완료되었습니다.';
+    $('final-feedback').classList.add('is-success');
+    await openFinalReport(true);
+  } catch (error) {
+    try {
+      const snapshot = await loadRunSnapshot(runId);
+      renderRun(snapshot);
+      if (snapshot.status === 'completed') {
+        finalDecisionUncertain = false;
+        $('final-feedback').textContent = '서버에서 최종 승인 완료를 확인했습니다.';
+        $('final-feedback').classList.add('is-success');
+        await openFinalReport(true);
+      } else {
+        $('final-feedback').textContent = error.message || '최종 승인에 실패했습니다.';
+      }
+    } catch {
+      finalDecisionUncertain = true;
+      updateFinalDecisionUI(currentRun);
+      $('final-feedback').textContent = (error.message || '최종 승인에 실패했습니다.') + ' 서버 상태를 확인할 수 없어 재승인을 막았습니다. 상태를 다시 확인해 주세요.';
+    }
+  } finally {
+    finalActionBusy = false;
+    if (currentRun) updateFinalDecisionUI(currentRun);
+  }
+}
+
 function renderRun(run) {
   currentRun = run;
   const target = run.request?.targets?.[0] || {};
   $('run-company').textContent = target.company || '기업 정보 없음';
+  $('run-analysis-title').textContent = run.request?.request ? '· ' + compactRequest(run.request.request) : '';
   $('run-target').textContent = [target.fiscal_year && target.fiscal_year + '년', target.scope === 'separate' ? '별도 재무제표' : target.scope === 'consolidated' ? '연결 재무제표' : '', target.rcept_no && '접수번호 ' + target.rcept_no].filter(Boolean).join(' · ');
   $('run-id').textContent = '실행 ID · ' + run.run_id;
   $('run-status').textContent = runStatusLabels[run.status] || run.status || '상태 정보 없음';
+  $('run-duration').textContent = '실행 시간 · ' + formatRunDuration(run);
   const mock = run.request?.mode === 'mock';
   $('run-mode-note').hidden = !mock;
-  $('run-mode-note').textContent = mock ? '모의 실행입니다. 에이전트 발화와 보고는 MockBackend가 만든 데이터이며 실제 외부 자료 조사나 모델 응답이 아닙니다.' : '';
+  $('run-mode-note').textContent = mock ? 'Mock 실행 · 저장된 에이전트 발화와 보고는 모의 데이터이며 실제 외부 자료 조사나 모델 응답이 아닙니다.' : '';
   renderAgentStructure(run);
   renderEvents();
+  renderReports(run);
   renderPlanReview(run, target);
+  const planVisible = ['awaiting_plan_approval', 'ready'].includes(run.status);
+  $('activity-main').hidden = planVisible || detailViewOpen;
+  $('run-detail-view').hidden = planVisible || !detailViewOpen;
+  renderActivity(run);
+  renderDetailedData(run);
+  if (run.status === 'awaiting_final_approval' || run.status === 'completed') updateFinalDecisionUI(run);
   $('topbar-title').textContent = compactRequest(run.request?.request || '실행 진행');
+}
+
+function formatRunDuration(run) {
+  const start = Date.parse(run.started_at || run.created_at || '');
+  if (!Number.isFinite(start)) return '정보 없음';
+  const terminal = terminalStatuses.has(run.status) || run.status === 'awaiting_final_approval';
+  const storedEnd = Date.parse(run.updated_at || '');
+  const end = terminal && Number.isFinite(storedEnd) ? storedEnd : Date.now();
+  const totalSeconds = Math.max(0, Math.floor((end - start) / 1000));
+  const hours = String(Math.floor(totalSeconds / 3600)).padStart(2, '0');
+  const minutes = String(Math.floor(totalSeconds % 3600 / 60)).padStart(2, '0');
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  return hours + ':' + minutes + ':' + seconds;
 }
 
 function appendPlanList(list, values, className = 'plan-chip') {
@@ -657,6 +1552,37 @@ $('approve-plan').addEventListener('click', () => submitPlanDecision(true));
 $('reject-plan').addEventListener('click', () => submitPlanDecision(false));
 $('resume-run').addEventListener('click', resumeApprovedPlan);
 $('recheck-plan-status').addEventListener('click', recheckPlanStatus);
+$('view-run-details').addEventListener('click', () => showRunDetails('organization'));
+$('return-to-activity').addEventListener('click', returnToActivity);
+$('review-final-button').addEventListener('click', () => openFinalReport(false));
+$('view-final-report').addEventListener('click', () => openFinalReport(true));
+$('approve-final').addEventListener('click', approveFinalReport);
+$('recheck-final').addEventListener('click', recheckFinalStatus);
+$('final-acknowledge').addEventListener('change', () => { if (currentRun) updateFinalDecisionUI(currentRun); });
+document.querySelectorAll('[data-detail-tab]').forEach(button => button.addEventListener('click', () => {
+  selectDetailTab(button.dataset.detailTab);
+  if (button.dataset.detailTab === 'final-report' && currentRun) openFinalReport(currentRun.status === 'completed');
+}));
+document.querySelectorAll('[data-event-filter]').forEach(button => button.addEventListener('click', () => {
+  activityFilter = button.dataset.eventFilter || 'all';
+  if (currentRun) renderActivity(currentRun);
+}));
+$('playback-speed').addEventListener('change', () => {
+  replayIntervalMs = Math.max(250, Number($('playback-speed').value) || 1000);
+  if (replayPlaying) {
+    if (replayTimer) clearTimeout(replayTimer);
+    replayTimer = setTimeout(advanceReplay, replayIntervalMs);
+  }
+});
+$('playback-toggle').addEventListener('click', () => {
+  if (replayPlaying) stopReplay();
+  else if (replayMode) { replayPlaying = true; renderActivity(currentRun); replayTimer = setTimeout(advanceReplay, replayIntervalMs); }
+  else startReplay(0);
+});
+$('playback-first').addEventListener('click', () => startReplay(0));
+$('playback-prev').addEventListener('click', () => setReplayEvent(replayMode ? replayIndex - 1 : runEvents.length - 2));
+$('playback-next').addEventListener('click', () => setReplayEvent(replayMode ? replayIndex + 1 : 0));
+$('playback-live').addEventListener('click', () => { stopReplay(); replayMode = false; replayIndex = -1; lastTransferSeq = null; renderActivity(currentRun); });
 
 function setRunError(message = '') {
   $('run-error').textContent = message;
