@@ -41,6 +41,8 @@ def check_section(written: str, source_text:str, allowed_ids: set[str], allow_nu
     """쓴 문장의 문제 목록. 비어 있으면 통과.
     allow_numbers=False면(결론) 숫자를 쓰면 안 된다. 단 allowed_numbers(분석 연도 등)는 허용한다."""
     problems=[]
+    from fin_research.research.report_output import format_problems
+    problems.extend(format_problems(written))
     banned = numbers_in(written) - set(allowed_numbers)
     if not allow_numbers and banned:
         problems.append(f"결론에 숫자 사용:{','.join(sorted(banned))}")
@@ -59,19 +61,32 @@ def check_section(written: str, source_text:str, allowed_ids: set[str], allow_nu
     return problems
 
 # 입력 만들기
-def section_source(findings:list[Finding])-> str:
+def section_source(findings:list[Finding], max_quote_chars:int|None=None)-> str:
     """LLM에 줄 조사 결과·근거 조각·한계. 검사도 이 글을 기준으로 한다."""
 
     parts=[]
+    quoted=0
+    omitted=0
     for finding in findings:
         parts.append(f"[조사 상태] {'부분 확인: 미해결 요구가 남아 있음' if finding.status == 'partial' else finding.status}")
         parts.append(f"[조사 결과]\n{finding.summary}")
-        quotes=[f"{s.id}: {s.quote}" for s in finding.sources if s.quote]
+        quotes=[]
+        for source in finding.sources:
+            if not source.quote:
+                continue
+            if max_quote_chars is not None and quoted + len(source.quote) > max_quote_chars:
+                omitted+=1
+                continue
+            quotes.append(f"{source.id}: {source.quote}")
+            quoted+=len(source.quote)
         if quotes:
             parts.append("[근거 조각]\n"+"\n".join(quotes))
         if finding.limitations:
             parts.append("[한계]\n" + "\n".join(f"- {note}" for note in finding.limitations))
 
+    if omitted:
+        parts.append(f'[전달 범위] 원문 조각 {omitted}개는 이번 작성 입력에서 제외했습니다. '
+                     '원문은 근거 장부에 보존되어 있으며 미검토 내용을 확인했다고 쓰지 않습니다.')
     return "\n\n".join(parts)
 
 def insufficient_text(findings: list[Finding])->str:
@@ -202,28 +217,63 @@ async def write_one(llm,system:str,title: str, source: str, company: str, years:
     return message_text(response).strip()
 
 async def write_checked(llm, system,title,source, allowed_ids,fallback,company,years, allow_numbers=True,
-                        allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None, fact_ledger=None):
+                        allowed_numbers: set[str] = frozenset(), max_sentences: int | None = None, fact_ledger=None,
+                        section_cache=None, cache_dependencies=None):
     """(본문, 경고). 검사에 걸리면 지적을 붙여 1회 다시 쓰고, 그래도 실패하거나 LLM이 실패하면 fallback."""
     def check(text):
         return check_section(text, source, allowed_ids, allow_numbers, allowed_numbers, max_sentences)
     def expand(text):
         from sai_research_office.fact_ledger import expand_fact_references
         return expand_fact_references(text,fact_ledger or [])
+    def prepared(raw):
+        """형식 포장만 코드로 해제한 뒤 같은 숫자·출처 검사를 적용한다."""
+        from fin_research.research.report_output import normalize_section,ReportBodyError
+        try:
+            text=expand(normalize_section(raw,title,allowed_ids))
+            return text,check(text)
+        except ReportBodyError as exc:
+            return raw,[str(exc)]
+    def fallback_body():
+        """대체 문장에도 본문 계약을 적용해 이전 조사 JSON을 그대로 노출하지 않는다."""
+        from fin_research.research.report_output import normalize_section
+        return expand(normalize_section(fallback,title,allowed_ids))
+    cache_key = None
+    if section_cache is not None:
+        from hashlib import sha256
+        import json
+        from pathlib import Path
+        from fin_research.llm.client import load_model_config,model_label
+        from fin_research.llm.agent_scope import MODEL_OPTIONS
+        from fin_research.llm.generation_policy import POLICY_VERSION
+        cache_key = 'writer_section:'+sha256(json.dumps([Path(__file__).read_text(encoding='utf-8'),
+            model_label(llm),load_model_config()['models'],MODEL_OPTIONS.get(),system,title,source,company,years,
+            sorted(allowed_ids),allow_numbers,sorted(allowed_numbers),max_sentences,fact_ledger,cache_dependencies,
+            POLICY_VERSION,load_model_config().get('generation')],
+            ensure_ascii=False,sort_keys=True,default=str).encode()).hexdigest()
+        saved = section_cache.get(cache_key)
+        if saved and not check(saved['text']):
+            # 출처·입력·정책이 같은 절만 재사용하고 현재 출처·숫자 검사도 다시 실행한다.
+            return saved['text'],saved.get('warning')
+    def remember(text, warning):
+        """검사를 통과한 모델 본문만 저장한다. 예산 부족 대체 문장은 캐시하지 않는다."""
+        if section_cache is not None:
+            section_cache[cache_key] = {'text':text,'warning':warning,'method':'validated_writer_section'}
+        return text,warning
     try:
-        written=expand(await write_one(llm,system,title,source,company,years))
-        problems=check(written)
+        written,problems=prepared(await write_one(llm,system,title,source,company,years))
         if problems:
             first_problems = problems
-            written=expand(await write_one(llm,system,title,source,company,years, retry=(written, problems)))
-            problems=check(written)
+            written,problems=prepared(await write_one(llm,system,title,source,company,years, retry=(written, problems)))
             if not problems:
-                return written, f"writer {title}: {'; '.join(first_problems)} → 1회 다시 써서 통과"
+                return remember(written, f"writer {title}: {'; '.join(first_problems)} → 1회 다시 써서 통과")
     except BudgetExceeded as e:
-        return  fallback, f"writer {title}: [예산 초과] 조사 결과 문장을 그대로 사용 ({e})"
+        from fin_research.llm.budget import ProviderLimitViolation
+        if isinstance(e,ProviderLimitViolation):
+            raise
+        return fallback_body(), f"writer {title}: [예산 초과] 조사 결과 문장을 그대로 사용 ({e})"
     if problems:
-        excerpt = " ".join(written.split())[:120]
-        return fallback,f"writer {title}: {'; '.join(problems)} → 대체 문장 사용 (LLM 답변: {excerpt})"
-    return written,None
+        return fallback_body(),f"writer {title}: {'; '.join(problems)} → 대체 문장 사용 (모델 원출력은 보고서에 포함하지 않음)"
+    return remember(written,None)
 
 
 # 노드
@@ -246,6 +296,12 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
 
     system=load_prompt("writer")
     facts=state.get('fact_ledger') or []
+    cache_options = ((config or {}).get('configurable') or {})
+    section_cache = cache_options.get('writer_cache')
+    cache_lineage = cache_options.get('writer_cache_lineage',[])
+    cache_context = cache_options.get('writer_cache_context')
+    format_corrections = cache_options.get('writer_format_corrections',{})
+    review_corrections = cache_options.get('writer_review_corrections', {})
     from sai_research_office.fact_ledger import render_fact,ledger_table
     def fact_source(items):
         return '\n'.join(f"[[FACT:{f['id']}]] = {f['label']}: {render_fact(f)}" for f in items)
@@ -261,12 +317,20 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         findings = findings_of(section)
         if not section.evidence_ids:
             return section.title, insufficient_text(findings), None
-        source = section_source(findings)
+        source = section_source(findings, max_quote_chars=8000 if getattr(budget,'supports_reservations',False) else None)
+        if format_corrections.get(section.title):
+            source+='\n\n[이 절의 형식 보완 요청: 수치·사실 변경 지시가 아님]\n'+'\n'.join(format_corrections[section.title])
+        corrections = list(dict.fromkeys(note for f in findings for note in review_corrections.get(f.subtopic_id, [])))
+        if corrections:
+            source += '\n\n[검사 보완 지시: 원문 근거 또는 확정된 재무 주장이 아님]\n' + '\n'.join(corrections)
+            source += '\n지적된 값은 원문과 검증된 사실로 확인한 후에만 본문에 사용한다. 검사 의견이나 예시 숫자를 본문·한계·요약에 복사하지 않는다.'
         section_facts=[f for f in facts if set(f['source_ids'])<=set(section.evidence_ids)]
         if section_facts:source+='\n\n[검증된 사실]\n'+fact_source(section_facts)
         fallback = "\n".join(f.summary for f in findings)
         text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
-                                            fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
+            fallback, brief.company, years,fact_ledger=section_facts,section_cache=section_cache,
+            cache_dependencies=[cache_context,[f.model_dump(mode='json') for f in findings],
+                [e for e in cache_lineage if e.get('evidence_id') in section.evidence_ids]]) if llm is not None else (fallback, None)
         notes = list(dict.fromkeys(note for f in findings for note in f.limitations))
         if any(f.status == "partial" for f in findings):
             text = "부분 확인된 결과입니다.\n\n" + text
@@ -301,10 +365,14 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         else:
             fallback = " ".join(written[s.title].split(". ")[0].rstrip(".") + "." for s in done)
         conclusion = title == CONCLUSION_TITLE
+        section_input = body_text
+        if format_corrections.get(title):
+            section_input+='\n\n[이 절의 형식 보완 요청: 수치·사실 변경 지시가 아님]\n'+'\n'.join(format_corrections[title])
         text, warning = await write_checked(
-            llm, system, title, body_text, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
+            llm, system, title, section_input, allowed, fallback, brief.company, years, allow_numbers=not conclusion,
             allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
-            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None,fact_ledger=facts) if llm is not None else (fallback, None)
+            max_sentences=CONCLUSION_MAX_SENTENCES if conclusion else None,fact_ledger=facts,
+            section_cache=section_cache,cache_dependencies=[cache_context,cache_lineage]) if llm is not None else (fallback, None)
         if partial:
             text += f"\n\n일부만 확인한 주제: {', '.join(partial)}. 전체 조사 완료를 의미하지 않습니다."
         written[title] = text

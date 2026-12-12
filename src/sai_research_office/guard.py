@@ -20,6 +20,10 @@ class GuardRejected(RuntimeError):
 def plan_checks(run) -> Verification:
     """계획의 형식·기업·연도·기준·공시 범위와 실행할 질문을 검사한다."""
     result = Verification()
+    if run.token_budget and (run.token_budget.proposed_by != 'B' or
+                             run.token_budget.total_tokens != run.request.max_total_tokens):
+        result.issues.append(Issue(code='invalid_token_budget', severity='blocking',
+            category='actual_error', responsible_agents=['B'], detail='B의 예산 배분안과 실행 총액을 확인해야 합니다.'))
     expected = {t.key for t in run.request.targets}
     if set(run.plans) != expected:
         result.issues.append(Issue(code='plan_targets', severity='blocking', detail='계획의 기업·공시 범위가 요청과 다릅니다.'))

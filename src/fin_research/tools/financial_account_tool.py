@@ -1,6 +1,7 @@
 """OpenDART 계정 테이블에서 의미와 기준이 확인된 재무 숫자만 추출한다."""
 
 from decimal import Decimal, InvalidOperation
+from fin_research.tools.money import CStructuredAmount, AmountBasis, AmountOrigin
 
 from fin_research.verify.accounts import load_aliases, normalize_name
 from fin_research.tools.financial_models import FinancialContext, FinancialDataError, FinancialFact
@@ -86,9 +87,15 @@ class FinancialAccountTool:
                 if len({amount for _, amount in available}) != 1:
                     raise FinancialDataError(f"{metric}의 값이 서로 달라 확정할 수 없습니다.", "ambiguous_data")
                 row, amount = sorted(available, key=lambda item: (item[0]["sj_div"] != "IS", item[0]["record_index"]))[0]
+                amount_input = CStructuredAmount(stored_value=amount, currency=row["currency"],
+                    basis=AmountBasis(corp_code=context.corp_code, year=year, scope=context.scope,
+                        rcept_no=context.rcept_no, metric=metric),
+                    origin=AmountOrigin(source_file="fin.dart_financial_accounts",
+                        lineage_id=f"dart:{context.rcept_no}"))
+                normalized_amount = amount_input.normalize()
                 facts.append(FinancialFact(
                     id=f"dart:{context.rcept_no}:{row['fs_div']}:{row['record_index']}:{field}",
-                    metric=metric, value=amount, context=context.model_copy(update={"year": year}),
+                    metric=metric, value=normalized_amount.value_won, amount_input=amount_input, context=context.model_copy(update={"year": year}),
                     account_name=row["account_nm"], account_id=row.get("account_id") or "",
                     statement_type=row["sj_div"],
                 ))

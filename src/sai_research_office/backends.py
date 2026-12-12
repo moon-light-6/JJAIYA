@@ -1,5 +1,6 @@
 """공통 부서 계약을 실제 DeepResearch와 무과금 모의 실행에 연결한다."""
 from __future__ import annotations
+from .feedback import human_feedback, automatic_feedback
 
 import asyncio
 import json
@@ -58,6 +59,7 @@ class MockBackend:
     """실제 기업 수치 대신 합성 근거로 승인·전달·재조사 흐름만 검증한다."""
     def __init__(self):
         self.usage = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        self.emit = lambda *_args, **_kwargs: None
 
     @asynccontextmanager
     async def session(self, run: OfficeRun, emit):
@@ -101,6 +103,12 @@ class MockBackend:
         return {t.key: build_brief(None, clarified(t, run.request.request, getattr(self, 'planning_material', {}).get('only_subtopics')), load_template()).model_dump(mode="json")
                 for t in run.request.targets}
 
+    async def _allocate_budget_tools(self, run, plans):
+        """모의 B도 실제 계획의 조회·문서 질문 수에 따라 배분 계약을 생성한다."""
+        from .token_budget import workload_plan
+        from .token_budget import NEW_RUN_TOKEN_LIMIT
+        return workload_plan(min(run.request.max_total_tokens, NEW_RUN_TOKEN_LIMIT), plans)
+
     async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """일부 과제를 재수집할 때도 나머지 결과와 근거 ID는 유지한다."""
         from fin_research.research.state import EvidenceRef, Finding, QuestionFinding
@@ -124,8 +132,9 @@ class MockBackend:
                                   chunk_id=topic['id'], quote=text)], round=run.research_round,
                                   question_results=questions, retryable=actor == 'C')
                 old[topic['id']] = finding.model_dump(mode="json")
-            run.findings[target.key] = list(old.values())
-            run.evidences[target.key] = list(evidence.values())
+                run.findings[target.key] = list(old.values())
+                run.evidences[target.key] = list(evidence.values())
+                self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic['id'], checkpoint=True)
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """실제 정확도를 주장하지 않고 모의 검증임을 명시한다."""
@@ -154,12 +163,11 @@ class LiveBackend(MockBackend):
         from .agents import OfficeBudget
         remaining = max(0.01, run.request.max_execution_seconds - run.usage['execution_seconds'])
         self.budget = OfficeBudget(max_llm_calls=run.request.max_llm_calls,
-                             max_total_tokens=run.request.max_total_tokens, max_seconds=remaining)
-        self.budget.calls = run.usage['calls']
-        self.budget.input_tokens = run.usage['input_tokens']
-        self.budget.output_tokens = run.usage['output_tokens']
-        from copy import deepcopy
-        self.budget.by_role.update(deepcopy(run.usage.get('by_role', {})))
+                             max_total_tokens=run.request.max_total_tokens, max_seconds=remaining,
+                             plan=run.token_budget,
+                             on_change=lambda snapshot: emit('token_budget_updated', usage_snapshot=snapshot),
+                             on_transfer=lambda event: emit('contingency_'+event['action'],**event))
+        self.budget.restore(run.usage)
         self.emit = emit
         departments.runtime_for(self, run)
         async with AsyncExitStack() as stack:
@@ -168,6 +176,7 @@ class LiveBackend(MockBackend):
             try:
                 yield self
             finally:
+                self.budget.close()
                 self.usage = self.budget.summary()
 
     async def _select_scope_tools(self, run):
@@ -180,6 +189,31 @@ class LiveBackend(MockBackend):
         extraction = await ainvoke_structured(get_llm_for_role('clarify', budget=self.budget),
             [SystemMessage(load_prompt('clarify')), HumanMessage(run.request.request)], ClarifyExtraction)
         return list(dict.fromkeys(extraction.only_subtopics))
+
+    async def _allocate_budget_tools(self, run, plans):
+        """B가 조회·원문 질문의 양과 이미 사용한 예산을 보고 구조화 배분안을 제안한다."""
+        from langchain_core.messages import HumanMessage
+        from fin_research.llm.router import get_llm_for_role
+        from fin_research.llm.output_parser import ainvoke_structured
+        from .models import TokenBudgetPlan
+        from fin_research.llm.output_parser import OutputParseError
+        if run.token_budget is None:
+            return await super()._allocate_budget_tools(run, plans)
+        extra_rule = ('80만 실행은 기존 60만 배분에서 E에게만 20만을 추가한다. '
+                      'B 7만, C 6만, D 9만, E 47만, F 8만, 공통 예비분 3만을 유지한다. '
+                      if run.request.max_total_tokens==800000 else
+                      '50만을 초과한 증액분은 기존 E 17만에 더하고 공통 예비분 3만을 유지한다. '
+                      if run.request.max_total_tokens>500000 else '')
+        try:
+            return await ainvoke_structured(get_llm_for_role('office_agent', budget=self.budget),
+              [HumanMessage('너는 B 계획 담당자다. 제공된 조사 계획의 업무량에 따라 B·C·D·E·F 예산을 배분하라. '
+                '배분액+공통 예비분 합계는 요청 총액과 같아야 한다. E 최종 검증에 최소 총액 20%를 '
+                'E 배정액 안에서 확보하라. 이미 사용한 토큰과 E의 계획·수집 검토 비용도 감안한다. '
+                +extra_rule+'proposed_by는 B로 하고 각 배분 이유를 적는다. 사람의 승인을 대신하지 않는다.')],
+              TokenBudgetPlan, max_retries=1)
+        except OutputParseError:
+            from .token_budget import BudgetPlanError
+            raise BudgetPlanError('예산 JSON의 다섯 담당자·총액 합계·E 최종 검증 예약 조건을 맞춰 다시 제안하세요.') from None
 
     async def _plan_tools(self, run: OfficeRun) -> dict[str, dict]:
         """기존 Brief 노드로 계획만 생성하고 승인 전에는 goto 조사 명령을 실행하지 않는다."""
@@ -256,23 +290,35 @@ class LiveBackend(MockBackend):
                              if pending_question(q.model_dump(), 'document')] if previous else []
                     if retry:
                         topic = topic.model_copy(update={'questions': retry})
-                    if run.feedback:
-                        topic = topic.model_copy(update={'questions': [q + ' 추가 검토: ' + run.feedback[-1]
+                    if human_feedback(run):
+                        topic = topic.model_copy(update={'questions': [q + ' 추가 검토: ' + human_feedback(run)[-1]
                                                                       for q in topic.questions]})
                     from fin_research.llm.agent_scope import CURRENT_AGENT
                     actor = CURRENT_AGENT.get().agent_id if CURRENT_AGENT.get() else None
+                    from .corrections import pending_for
+                    corrections = [t['issue'] for t in pending_for(run, actor, 'collection')
+                        if (not t['issue']['target_key'] or t['issue']['target_key']==target.key)
+                        and (not t['issue']['subtopic_ids'] or topic.id in t['issue']['subtopic_ids'])]
                     self.emit('tool_task_started', actor=actor,
                               target_key=target.key, subtopic_id=topic.id)
+                    def save_question_checkpoint(finding):
+                        old[finding.subtopic_id] = finding
+                        run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
+                        run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                        self.emit('checkpoint_saved', unit='research_question', target_key=target.key,
+                                  subtopic_id=topic.id,
+                                  completed_questions=[q.question for q in finding.question_results if q.status == 'draft'])
                     out = await researcher({'subtopic': topic, 'brief': brief, 'round': run.research_round,
                                             'previous_finding': previous, 'task_kind': {'C': 'numeric', 'D': 'document'}.get(actor),
-                                            'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
-                                                if actor=='D' and i.code=='verdict_mismatch' and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
+                                            'checkpoint': save_question_checkpoint,
+                                            'document_corrections':[{'text':i['location'],'detail':i['detail']} for i in corrections if actor=='D' and i['location']],
                                             'force_numeric': numeric_recheck(run, target.key, topic.id)}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
-                    self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id)
-            run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
-            run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                    run.findings[target.key] = [f.model_dump(mode='json') for f in old.values()]
+                    run.evidences[target.key] = [e.model_dump(mode='json') for e in self.registries[target.key].values()]
+                    self.emit('tool_task_completed', target_key=target.key, subtopic_id=topic.id,
+                              finding_ids=[f.subtopic_id for f in out['findings']], checkpoint=True)
 
     async def _verify_numbers(self, run: OfficeRun, *, final: bool) -> Verification:
         """수집 자료와 작성 후 초안을 기존 주장 추출·DB 비교 그래프로 각각 검사한다."""
@@ -293,20 +339,44 @@ class LiveBackend(MockBackend):
             context=FinancialContext(company=target.company,corp_code=target.corp_code,year=target.fiscal_year,
                                       scope=target.scope,rcept_no=target.rcept_no)
             run.note_facts[target.key]=[f.model_dump(mode='json') for f in extract_note_facts(run.evidences.get(target.key,[]),context)]
-            text = run.drafts.get(target.key, '') if final else collection_text(run, target)
+            from .verification_efficiency import collection_narrative
+            text = run.drafts.get(target.key, '') if final else collection_narrative(run,target)
+            checked_sections = []
+            if final:
+                from .report_parts import verification_report
+                text, checked_sections = verification_report(run,target)
+            structured_count = sum(len(q.get('numbers',[])) for f in run.findings.get(target.key,[])
+                                   for q in f.get('question_results',[]))
+            if not final and not text.strip() and not structured_count:
+                # 구조화 수치가 없는 과거 입력·빈 입력은 기존 그래프의 대상·기업 검사를 유지한다.
+                text = collection_text(run,target)
             path = self.root / target.key / ('draft_pages.json' if final else 'finding_pages.json')
             path.write_text(json.dumps({'pages': report_pages(text)}, ensure_ascii=False), encoding='utf-8')
-            with use_run_companies([resolved(target).company_config]):
-                raw = await build_graph().ainvoke({'pdf_path': str(path), 'company': target.company},
-                      run_config(self.budget, account_store=account_store, claim_model_key='small',
-                                 note_facts=run.note_facts[target.key]))
+            if text.strip():
+                with use_run_companies([resolved(target).company_config]):
+                    raw = await build_graph().ainvoke({'pdf_path': str(path), 'company': target.company},
+                          run_config(self.budget, account_store=account_store, claim_model_key='small',
+                                     extraction_cache=run.verification_cache,
+                                     extraction_lineage=run.evidences.get(target.key,[]),
+                                     extraction_context=target.model_dump(mode='json'),
+                                     note_facts=run.note_facts[target.key],
+                                     source_evidences=run.evidences.get(target.key, [])))
+            else:
+                # 수치는 E 단계에서 이미 DB와 대조했다. 설명이 없으면 중복 추출만 생략한다.
+                raw = {'corp_code':target.corp_code,'fiscal_year':target.fiscal_year,'rcept_no':target.rcept_no,
+                       'claims':[],'verdicts':[],'errors':[],'warnings':[],'coverage':{'selected':0}}
             if (raw.get('corp_code'), raw.get('fiscal_year'), raw.get('rcept_no')) != (
                     target.corp_code, target.fiscal_year, target.rcept_no):
                 raise ValueError('검증 결과의 기업·기간·공시가 승인 범위와 다릅니다.')
             detail = to_plain(raw)
+            detail['code_verified_sections'] = checked_sections
             from fin_research.verify.diagnostics import split_diagnostics
             detail['errors'],detail['warnings']=split_diagnostics(detail.get('errors',[]),detail.get('warnings',[]))
             detail['fact_ledger']=ledger
+            detail['structured_verification'] = {'method':'independent_db_and_formula',
+                'input_count':structured_count,
+                'verified_unique_facts':len(ledger),'issue_count':len(ledger_issues),
+                'narrative_extraction_skipped':not bool(text.strip())}
             detail['note_facts']=run.note_facts[target.key]
             result.details[target.key] = detail
             for verdict in detail.get('verdicts') or []:
@@ -336,7 +406,7 @@ class LiveBackend(MockBackend):
             if detail.get('warnings'):
                 result.issues.append(Issue(code='verification_scope_partial',detail=' / '.join(detail['warnings']),
                     category='review_required',target_key=target.key))
-            if not detail.get('verdicts'):
+            if not detail.get('verdicts') and not ledger:
                 result.issues.append(Issue(code='no_numeric_verdict', detail='수치 검증 결과가 없습니다.', target_key=target.key))
             # 직접 검증한 사실은 LLM의 주장 개수 제한 때문에 미검증으로 되돌리지 않는다.
             checked=list(detail.get('claims') or [])+[{'item':f['label']} for f in ledger]
@@ -356,17 +426,47 @@ class LiveBackend(MockBackend):
         reports = {}
         for target in run.request.targets:
             findings = [Finding.model_validate(f) for f in run.findings.get(target.key, [])]
-            notes = [i.detail for i in (run.verification.issues if run.verification else [])
-                     if not i.target_key or i.target_key == target.key]
-            if notes:
-                findings = [f.model_copy(update={'limitations': list(dict.fromkeys(f.limitations + notes))}) for f in findings]
+            from .report_format import is_format_issue,affected_sections
+            blockers=[i for i in (run.verification.issues if run.verification else []) if i.severity=='blocking']
+            format_only=bool(run.guard_retries.get(f'r{run.revision}:report') and blockers and all(is_format_issue(i) for i in blockers))
+            writing_issues=run.verification.issues if run.verification else []
+            if format_only:
+                # 형식 문제로 돌아온 경우 최초 작성 때의 조사 경고를 유지해 미변경 절의 캐시를 보존한다.
+                previous=next((h for h in reversed(run.verification_history) if h.get('stage')=='collection'),None)
+                if previous:writing_issues=[Issue.model_validate(i) for i in previous.get('issues',[])]
+            # 지난 검사 전체를 각 절에 반복 복사하지 않는다. 현재 주제의 보완 사항만 전달한다.
+            issues = [i for i in writing_issues
+                      if (not i.target_key or i.target_key == target.key) and not is_format_issue(i)]
+            # 검사 의견을 Finding.limitations에 섞으면 확정 수치로 재추출될 수 있다.
+            # 실제 조사 한계는 유지하고, 검사 지시는 별도 입력·별도 표시로 전달한다.
+            review_notes = list(dict.fromkeys(
+                f'{i.subject or i.code}: {i.detail}' for i in issues))
+            run.report_verification_notes[target.key] = review_notes
             state = {'request': run.request.request, 'brief': Brief.model_validate(run.plans[target.key]), 'findings': findings}
             state['fact_ledger']=run.fact_ledger.get(target.key,[])
             state['outline'] = build_outline(state)
+            writer_config = self.config(run,target)
+            from .verification_efficiency import fingerprint
+            writer_config['configurable']['writer_cache'] = run.verification_cache
+            writer_config['configurable']['writer_review_corrections'] = {
+                f.subtopic_id: [f'{i.subject or i.code}: {i.detail}' for i in issues
+                    if not i.subtopic_ids or f.subtopic_id in i.subtopic_ids] for f in findings}
+            target_errors=[i for i in blockers if not i.target_key or i.target_key==target.key]
+            writer_config['configurable']['writer_format_corrections'] = {
+                title:[i.detail for i in target_errors] for title in affected_sections(
+                    run.drafts.get(target.key,''),target_errors,state['outline'])} if format_only else {}
+            writer_config['configurable']['writer_cache_context'] = {
+                'target':target.model_dump(mode='json'),'request':run.request.request,
+                'human_feedback':human_feedback(run),
+                'required_verification_items':run.request.required_verification_items,
+                'required_research_topics':run.request.required_research_topics}
+            writer_config['configurable']['writer_cache_lineage'] = [
+                {'evidence_id':e['evidence_id'],'fingerprint':fingerprint(e)} for e in run.evidences.get(target.key,[])]
             from fin_research.companies import use_run_companies
             with use_run_companies([resolved(target).company_config]):
-                result = await writer_node(state, self.config(run, target))
-            reports[target.key] = result.update['report']
+                result = await writer_node(state, writer_config)
+            from .verification_notes import render_notes
+            reports[target.key] = result.update['report'] + '\n' + render_notes(review_notes)
         return reports
 
 

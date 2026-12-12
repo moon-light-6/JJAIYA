@@ -343,6 +343,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                         "chunk_ids": [e["chunk_id"] for e in document.get("evidences", [])],
                         "search_calls_total": sum(not h.get("skipped") for h in document.get("history", []))}
                 records[index] = merge_question(old, current) if old.attempts else current
+                checkpoint = inp.get('checkpoint')
+                if checkpoint:
+                    checkpoint(aggregate_questions(subtopic, context, records, round_))
                 if result.get("stop_reason") == "budget_exceeded":
                     break
             except Exception as exc:
@@ -357,6 +360,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                 if budget_stop:
                     record.retryable = False
                 records[index] = record
+                checkpoint = inp.get('checkpoint')
+                if checkpoint:
+                    checkpoint(aggregate_questions(subtopic, context, records, round_))
                 if budget_stop:
                     break
         finding = aggregate_questions(subtopic, context, records, round_)

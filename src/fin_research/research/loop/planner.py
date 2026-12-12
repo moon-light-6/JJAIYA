@@ -14,14 +14,23 @@ from fin_research.tools.financial_catalog import capabilities, CATALOG
 class PeriodChange(BaseModel):
     """동일 공시의 당기·전기를 비교할 기본 지표와 공통 연산만 지정한다."""
     model_config=ConfigDict(extra='forbid')
-    metric: str = Field(min_length=1,max_length=208)
+    metric: str = Field(min_length=1,max_length=208,
+        description='기본 금액 지표의 영문 키 또는 account:정확한계정명. 비율(영업이익률·부채비율·유동비율 등)은 증감 계산 입력이 아니다.',
+        json_schema_extra={'anyOf': [{'enum': sorted(CATALOG)}, {'pattern': '^account:.+'}]})
     operation: Literal['difference','growth_rate']
 
     @model_validator(mode='after')
     def supported_input(self):
         """등록 지표 또는 정확한 DB 계정 조회만 계산 입력으로 허용한다."""
+        # 정확한 표시 이름이 단일 지표에 연결될 때만 정규화하며 유사어는 추정하지 않는다.
+        matches = [key for key, item in CATALOG.items() if self.metric == item['label']]
+        if len(matches) == 1:
+            self.metric = matches[0]
+        if self.metric == 'operating_income':
+            self.metric = 'operating_profit'
         if self.metric not in CATALOG and not (self.metric.startswith('account:') and self.metric[8:].strip()):
-            raise ValueError('계산 입력은 기본 지표 또는 account:계정명이어야 합니다.')
+            raise ValueError('계산 입력은 스키마의 기본 금액 지표 영문 키 또는 account:계정명이어야 합니다. '
+                             '비율 증감은 미지원이므로 changes에서 제외하고 비율 자체 조회는 별도 요청하세요.')
         return self
 
 

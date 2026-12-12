@@ -17,6 +17,7 @@ def create_app(root: str | Path | None = None, *, allow_live: bool = False, serv
     app = FastAPI(title='SAI Research Office', version='0.1.0')
     service = service or OfficeService(RunStore(root or ROOT / 'data/office'), allow_live=allow_live)
     app.state.office = service
+    service.store.recover_stale_runs()
 
     @app.exception_handler(Conflict)
     async def conflict_handler(request, exc):
@@ -92,6 +93,25 @@ def create_app(root: str | Path | None = None, *, allow_live: bool = False, serv
                 pass
         background.add_task(work)
         return {'run_id': run_id, 'accepted': True}
+
+    @app.post('/api/office/runs/{run_id}/resume', status_code=202)
+    def resume(run_id: str, background: BackgroundTasks):
+        """같은 실행 ID에서 마지막 저장된 미완료 작업을 재개한다."""
+        run = service.store.get(run_id)
+        if run.status not in ('interrupted', 'action_required'):
+            raise Conflict('이어하기 가능한 중단 실행이 아닙니다.')
+        if run.request.mode == 'live' and not service.allow_live:
+            raise Conflict('실제 실행 이어하기는 --allow-live로 실행한 서버에서 진행하세요.')
+        # 요청 접수는 실행 잠금 밖이므로 읽어 온 옛 상태를 체크포인트로 덮어쓰지 않는다.
+        service.store.event(run.run_id, 'resume_requested', revision=run.revision,
+                            stage=run.current_stage, task=run.current_task)
+        async def work():
+            try:
+                await service.advance(run_id)
+            except Conflict:
+                pass
+        background.add_task(work)
+        return {'run_id': run_id, 'accepted': True, 'resume': True}
 
     @app.get('/api/office/runs/{run_id}/report')
     def report(run_id: str, final: bool = False):

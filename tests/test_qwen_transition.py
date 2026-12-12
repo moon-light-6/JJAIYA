@@ -36,11 +36,11 @@ class QwenTransitionTests(unittest.TestCase):
         config = load_model_config()
         self.assertEqual(config["roles"]["claim_extractor"]["model"], "qwen")
         self.assertEqual(config["roles"]["loop_evaluator"]["model"], "small")
-        self.assertEqual(config["models"]["large"]["model"], "gpt-4.1")
+        self.assertEqual(config["models"]["large"]["model"], "gpt-6-luna")
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-gpt-key"}, clear=True):
             validate_roles()
             model = get_llm_for_role("claim_extractor", model_key="small")
-        self.assertEqual(model.model_name, "gpt-4.1-mini")
+        self.assertEqual(model.model_name, "gpt-6-luna")
         self.assertIsNone(model.openai_api_base)
 
     def test_qwen_uses_own_endpoint_and_needs_no_openai_key(self):

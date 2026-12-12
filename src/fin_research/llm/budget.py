@@ -35,6 +35,10 @@ class BudgetExceeded(RuntimeError):
     """예산 상한 초과. 그래프 실행을 중단시키는 용도."""
 
 
+class ProviderLimitViolation(BudgetExceeded):
+    """공급자가 요청한 출력 상한을 초과했다. 총예산 소진과 구분해 설정을 점검한다."""
+
+
 @lru_cache(maxsize=1)
 def load_budget_config(path: Path = BUDGET_CONFIG_PATH) -> dict:
     """budget.yaml 전체 (limits + research). supervisor는 research 값을 여기서 읽는다."""
@@ -139,11 +143,31 @@ class BudgetCallbackHandler(BaseCallbackHandler):
     # True여야 BudgetExceeded가 실제로 호출을 막는다.
     raise_error = True
 
-    def __init__(self, budget: Budget, role: str):
+    def __init__(self, budget: Budget, role: str, output_limit: int = 4096, phase: str = ''):
         self.budget = budget
         self.role = role
+        self.output_limit, self.phase = output_limit, phase
+
+    def _request_id(self, kwargs):
+        """실제 호출 UUID로 병렬 예약을 연결한다. 직접 호출 테스트는 스레드별 ID를 쓴다."""
+        return str(kwargs.get('run_id') or f'callback:{id(self)}:{threading.get_ident()}')
 
     def on_chat_model_start(self, serialized: dict[str, Any], messages: Any, **kwargs: Any) -> None:
+        if getattr(self.budget, 'supports_reservations', False):
+            params = kwargs.get('invocation_params') or {}
+            caps = [params.get(k) for k in ('max_tokens','max_completion_tokens','max_output_tokens')]
+            for nested in ('extra_body','model_kwargs'):
+                body = params.get(nested) or {}
+                if isinstance(body,dict):
+                    caps.extend(body.get(k) for k in ('max_tokens','max_completion_tokens','max_output_tokens'))
+            generation = params.get('generation_config') or {}
+            if isinstance(generation, dict):
+                caps.append(generation.get('max_output_tokens'))
+            if any(isinstance(v, (int,float)) and v > self.output_limit for v in caps):
+                raise BudgetExceeded('모델 호출의 출력 상한이 예약 정책보다 큽니다. 호출 전에 중단합니다.')
+            self.budget.reserve_request(self._request_id(kwargs), self.role, messages,
+                self.output_limit, self.phase, params)
+            return
         # 호출 "전": 이미 상한에 도달했으면 여기서 중단 (돈·시간을 쓰기 전에)
         reserve = getattr(self.budget, 'reserve_call', None)
         if reserve is not None:
@@ -158,6 +182,9 @@ class BudgetCallbackHandler(BaseCallbackHandler):
             usage = response.generations[0][0].message.usage_metadata
         except (IndexError, AttributeError):
             pass
+        if getattr(self.budget, 'supports_reservations', False):
+            self.budget.finish_request(self._request_id(kwargs), usage)
+            return
         usage = usage or {}
         self.budget.record(
             self.role,
@@ -167,6 +194,8 @@ class BudgetCallbackHandler(BaseCallbackHandler):
 
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         """실패한 모델 요청을 비교 실행기에 알린다. SDK 내부 재시도는 별도 요청으로 세지 않는다."""
+        if getattr(self.budget, 'supports_reservations', False):
+            self.budget.finish_request(self._request_id(kwargs))
         observer = CALL_ERROR_OBSERVER.get()
         if observer is not None:
             observer(self.role, type(error).__name__)

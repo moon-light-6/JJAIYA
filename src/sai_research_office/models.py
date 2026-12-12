@@ -42,7 +42,7 @@ class OfficeRequest(Contract):
     questions_per_topic: int = Field(default=2, ge=1, le=4)
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
-    max_total_tokens: int = Field(default=3000000, ge=1, le=10000000)
+    max_total_tokens: int = Field(default=800000, ge=1, le=10000000)
     max_execution_seconds: int = Field(default=1800, ge=1, le=14400)
     agent_models: dict[str, str] = Field(default_factory=dict)
     agent_guard_enabled: bool = True
@@ -84,6 +84,22 @@ class HumanContribution(Contract):
     text: str = Field(min_length=1, max_length=4000)
 
 
+class NumericCheck(Contract):
+    """E가 코드에 재검증을 요청할 원문 주장과 근거 위치다. 기준값은 E가 만들지 않는다."""
+    text: str
+    item: str
+    value_text: str
+    unit: str
+    year: int
+    scope: Literal['consolidated','separate']
+    operation: Literal['level','difference','growth_rate'] = 'level'
+    base_item: str | None = None
+    statement_type: Literal['unknown','BS','IS','CIS','CF','NOTE'] = 'unknown'
+    value_role: Literal['unknown','amount','result','expense_amount','signed_effect','cashflow_adjustment'] = 'unknown'
+    evidence_ids: list[str] = Field(default_factory=list)
+    unit_quote: str = ''
+
+
 class Issue(Contract):
     """숫자 오류·근거 부족·해석 미검증을 구분하고 재조사 대상을 명시한다."""
     code: str
@@ -93,6 +109,9 @@ class Issue(Contract):
     subtopic_ids: list[str] = Field(default_factory=list)
     retryable: bool = False
     category: Literal['unspecified','actual_error','missing_data','unsupported','unclear_basis','review_required'] = 'unspecified'
+    responsible_agents: list[Literal['B','C','D','E','F']] = Field(default_factory=list, description='오류를 수정할 담당 AI. 미지정 시 단계별로 안전하게 배정한다.')
+    check_kind: Literal['numeric','semantic','unspecified'] = 'unspecified'
+    numeric_check: NumericCheck | None = None
     subject: str = ''
     location: str = ''
 
@@ -103,17 +122,66 @@ class Verification(Contract):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class AgentTokenAllocation(Contract):
+    """B가 담당 업무의 양과 성격을 근거로 제안한 에이전트별 토큰 한도."""
+    tokens: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=400)
+
+
+class TokenBudgetPlan(Contract):
+    """공통 예비분과 E 최종 검증분을 포함한 총예산 배분 계약."""
+    total_tokens: int = Field(ge=1, le=800000)
+    allocations: dict[str, AgentTokenAllocation]
+    final_verification_tokens: int = Field(ge=0)
+    final_review_tokens: int = Field(default=0, ge=0)
+    contingency_tokens: int = Field(ge=0)
+    proposed_by: Literal['bootstrap', 'B'] = 'B'
+    rationale: str = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode='after')
+    def valid_allocation(self):
+        """정확히 다섯 역할에 배분하고 최종 검증용 최소 20%를 E 몫 안에 확보한다."""
+        if set(self.allocations) != set('BCDEF'):
+            raise ValueError('예산은 B·C·D·E·F 다섯 명에게 배정해야 합니다.')
+        if sum(a.tokens for a in self.allocations.values()) + self.contingency_tokens != self.total_tokens:
+            raise ValueError('에이전트 배분액과 예비분의 합계가 총예산과 달라졌습니다.')
+        if self.total_tokens>500000 and self.allocations['E'].tokens<170000+self.total_tokens-500000:
+            raise ValueError(f'50만 초과 증액분은 E에 배정해야 합니다. 이 실행의 E 최소 배정은 {170000+self.total_tokens-500000:,}토큰입니다.')
+        if self.total_tokens>500000 and self.contingency_tokens!=30000:
+            raise ValueError('증액한 실행도 공통 예비분 30,000토큰을 별도로 유지해야 합니다.')
+        # 사용자 지정 80만 배분은 다른 담당자의 몫을 유지하고 추가 20만을 E에 배정한다.
+        if self.total_tokens == 800000 and any(self.allocations[a].tokens != n for a, n in
+                {'B': 70000, 'C': 60000, 'D': 90000, 'E': 470000, 'F': 80000}.items()):
+            raise ValueError('80만 실행은 B 7만·C 6만·D 9만·E 47만·F 8만·예비분 3만 배분을 유지해야 합니다.')
+        minimum = max(1, self.total_tokens // 5)
+        if not minimum <= self.final_verification_tokens <= self.allocations['E'].tokens:
+            raise ValueError('총예산의 최소 20%를 E의 최종 검증에 예약해야 합니다.')
+        review_minimum = max(1, self.final_verification_tokens // 2)
+        if not self.final_review_tokens:
+            self.final_review_tokens = review_minimum
+        if not review_minimum <= self.final_review_tokens <= self.final_verification_tokens:
+            raise ValueError('E의 최종 검증 몫 중 최소 절반은 마지막 의미 검토 Guard에 남겨야 합니다.')
+        return self
+
+
 class OfficeRun(Contract):
     """재시작 후에도 승인 대기와 산출물을 복원할 수 있는 실행 스냅샷."""
     run_id: str = Field(default_factory=lambda: uuid4().hex)
     request: OfficeRequest
     status: Literal["planning", "awaiting_plan_approval", "ready", "researching", "verifying",
                     "writing", "awaiting_final_approval", "needs_revision", "completed",
-                    "budget_exhausted", "guard_failed", "failed"] = "planning"
+                    "budget_exhausted", "guard_failed", "failed", "interrupted", "action_required"] = "planning"
     created_at: str = Field(default_factory=now)
     updated_at: str = Field(default_factory=now)
     revision: int = 1
     research_round: int = 0
+    current_stage: str = "planning"
+    current_task: dict[str, Any] | None = None
+    resume_status: str | None = None
+    completed_tasks: list[str] = Field(default_factory=list)
+    retry_counts: dict[str, int] = Field(default_factory=dict)
+    token_budget: TokenBudgetPlan | None = None
+    token_budget_history: list[dict] = Field(default_factory=list)
     organization: dict[str, Any] = Field(default_factory=dict)
     agent_states: dict[str, dict] = Field(default_factory=dict)
     meetings: list[dict] = Field(default_factory=list)
@@ -121,6 +189,7 @@ class OfficeRun(Contract):
     department_reports: list[dict] = Field(default_factory=list)
     human_messages: dict[str, dict] = Field(default_factory=dict)
     guard_history: list[dict] = Field(default_factory=list)
+    correction_requests: list[dict] = Field(default_factory=list)
     guard_retries: dict[str, int] = Field(default_factory=dict)
     plans: dict[str, dict] = Field(default_factory=dict)
     findings: dict[str, list[dict]] = Field(default_factory=dict)
@@ -129,10 +198,15 @@ class OfficeRun(Contract):
     note_facts: dict[str, list[dict]] = Field(default_factory=dict)
     verification: Verification | None = None
     verification_history: list[dict] = Field(default_factory=list)
+    verification_cache: dict[str, dict] = Field(default_factory=dict)
+    research_deferrals: list[dict] = Field(default_factory=list)
+    report_format_repairs: list[dict] = Field(default_factory=list)
+    report_verification_notes: dict[str, list[str]] = Field(default_factory=dict)  # 본문과 분리한 검사 의견
     drafts: dict[str, str] = Field(default_factory=dict)
     report: str = ""
     decisions: dict[str, dict] = Field(default_factory=dict)
     feedback: list[str] = Field(default_factory=list)
+    feedback_records: list[dict] = Field(default_factory=list)
     usage: dict[str, Any] = Field(default_factory=lambda: {
         "department_actions": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0,
         "total_tokens": 0, "execution_seconds": 0.0,

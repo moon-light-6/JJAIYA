@@ -10,6 +10,9 @@
   - account_items: 템플릿 밖의 본표 계정을 추가 조회할 때 정확한 계정명 또는 표준 ID를 적습니다. 예: 매출원가, 금융비용. 주석 항목은 넣지 않습니다.
   - changes: 증감액·증감률은 기본 metric과 operation으로 정의합니다. 예: revenue + difference, account:매출원가 + growth_rate.
     동일 공시의 당기·전기만 비교하며 숫자 계산은 코드가 수행합니다. 해당 요구가 없으면 빈 배열입니다.
+    metric은 capabilities.metrics의 **영문 키**만 사용합니다. 예: revenue, operating_profit.
+    영업이익률·부채비율·유동비율·ROE 같은 비율은 changes에 넣지 않습니다. 비율 자체는 템플릿의 DB 계산으로 처리합니다.
+    변동 원인 설명과 증감액·증감률 수치 계산 요청을 구별하세요. 원인 설명만 요청했다면 changes는 빈 배열입니다.
 
 ## 질문 작성 규칙
 - 모든 질문에 **기업명과 사업연도**를 넣으세요. researcher는 질문 문장 하나만 받습니다.

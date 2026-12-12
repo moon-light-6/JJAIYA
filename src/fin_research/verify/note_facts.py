@@ -110,12 +110,30 @@ def judge_note(claim, facts, corp_code, fiscal_year, rcept_no):
         baseline=float(fact.value)
     else:
         from fin_research.verify.numbers import to_won
-        baseline=to_won(float(fact.value),fact.unit)
-        result=compare(claim.value,claim.unit,baseline) if baseline is not None and claim.value is not None else None
+        from fin_research.tools.money import DDocumentAmount, compare_amounts
+        reference=DDocumentAmount(raw_value=str(fact.value),raw_unit=fact.unit,quote=fact.quote,
+                                  rounding='exact',unit_source='inline').normalize()
+        baseline=reference.value_won
+        raw = claim.value
+        if claim.value_text is not None:
+            from fin_research.verify.numbers import normalize_numeric_lexeme
+            try:
+                raw = normalize_numeric_lexeme(claim.value_text,claim.unit)
+                if claim.value is None or (abs(raw)!=abs(Decimal(str(claim.value))) and float(abs(raw))!=abs(claim.value)):
+                    return deferred('원문 숫자 문자열과 추출 값이 다릅니다.','unclear_basis')
+                if claim.value<0:raw=-abs(raw)
+            except ValueError:
+                return deferred('주석의 원문 숫자·단위 문자열을 확정하지 못했습니다.','unclear_basis')
+        result=compare(raw,claim.unit,baseline) if baseline is not None and raw is not None else None
         if result is None:return deferred('주석 금액 단위를 확정하지 못했습니다.','unclear_basis')
         label=result.label
+    comparison=None
+    if metric!='litigation_count':
+        raw=raw if claim.value_text is not None else (int(claim.value) if float(claim.value).is_integer() else claim.value)
+        document=DDocumentAmount(raw_value=raw,raw_unit=claim.unit,quote=claim.text).normalize()
+        comparison=compare_amounts(reference,document).model_dump(mode='json')
     return Verdict(claim_id=claim.id,label=label,reason_code='verified' if label=='match' else 'numeric_mismatch',
-        db_value_won=baseline if metric!='litigation_count' else None,rcept_no=fact.context.rcept_no,
+        amount_comparison=comparison,db_value_won=baseline if metric!='litigation_count' else None,rcept_no=fact.context.rcept_no,
         explanation='주석의 명시된 기간·기준·측정값과 '+('일치합니다.' if label=='match' else '다릅니다.'),
         evidence=[VerifyEvidence(id=fact.evidence_id,kind='xml' if fact.source_xpath else 'pdf',source_file=fact.source_file,
             chunk_id=fact.chunk_id,source_xpath=fact.source_xpath,pdf_page=fact.pdf_page)])

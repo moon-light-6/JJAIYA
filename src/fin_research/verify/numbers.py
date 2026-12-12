@@ -8,20 +8,12 @@ from __future__ import annotations
 
 import math
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from typing import Literal, NamedTuple
 
 # 단위
 
-UNIT_SCALE: dict[str, int] = {
-    "원": 1,
-    "천원": 10**3,
-    "만원": 10**4,
-    "백만원": 10**6,
-    "억원": 10**8,
-    "십억원": 10**9,
-    "조원": 10**12,
-}
+from fin_research.tools.money import UNIT_SCALE, CStructuredAmount, DDocumentAmount, compare_amounts
 
 PERCENT = "%"
 _PERCENT_ALIASES = {"%", "퍼센트", "%p", "퍼센트포인트"}
@@ -75,6 +67,44 @@ def parse_number(text:str|None)-> float|None:
 
 _KOREAN_PART = re.compile(r"([\d][\d,]*(?:\.\d+)?)\s*(조|억|만)")
 _KOREAN_SCALE = {"조": 10**12, "억": 10**8, "만": 10**4}
+
+
+def normalize_numeric_lexeme(text: str, unit: str | None) -> Decimal:
+    """원문 숫자에 붙은 확인된 단위만 분리한다. 단위 충돌·설명 문장은 추정하지 않는다."""
+    from fin_research.tools.money import decimal_amount
+    raw = re.sub(r'\s+', '', str(text))
+    raw = re.sub(r'^\(([\d,.]+)\)(.+)$',r'(\1\2)',raw)
+    try:
+        return decimal_amount(raw)
+    except ValueError:
+        pass
+    canonical = normalize_unit(unit)
+    negative = raw.startswith(('△','▲','−','－','-')) or (raw.startswith('(') and raw.endswith(')'))
+    if raw.startswith('(') and raw.endswith(')'):
+        raw = raw[1:-1]
+    raw = re.sub(r'^[+△▲−－-]', '', raw)
+    single = re.fullmatch(r'([+]?\d[\d,]*(?:\.\d+)?)(백만원|십억원|천원|만원|억원|조원|원|조|억|만|KRW|won|%p|%|퍼센트포인트|퍼센트)', raw, re.I)
+    if single:
+        if canonical is None or normalize_unit(single[2]) != canonical:
+            raise ValueError('숫자 문자열의 단위와 선언된 단위가 다릅니다.')
+        value = decimal_amount(single[1])
+        return -value if negative else value
+    # 복합 단위는 원 단위 합계를 구한 뒤 선언 단위로 한 번만 환산한다.
+    # 지원하지 않는 '2천만', 범위·설명·각주는 일부만 읽지 않고 거부한다.
+    compound = re.fullmatch(r'(?:\d[\d,]*(?:\.\d+)?(?:조|억|만)){2,}원?',raw)
+    if compound and canonical in UNIT_SCALE:
+        parts = _KOREAN_PART.findall(raw)
+        scales = [_KOREAN_SCALE[s] for _,s in parts]
+        if any(a<=b for a,b in zip(scales,scales[1:])):
+            raise ValueError('복합 단위의 순서가 불명확합니다.')
+        with localcontext() as context:
+            context.prec=max(28,len(re.sub(r'\D','',raw))+20)
+            value = sum((decimal_amount(n)*_KOREAN_SCALE[s] for n,s in parts),Decimal(0)) / UNIT_SCALE[canonical]
+            resolution = (Decimal(1).scaleb(decimal_amount(parts[-1][0]).as_tuple().exponent)
+                          * _KOREAN_SCALE[parts[-1][1]] / UNIT_SCALE[canonical]).normalize()
+            value = value.quantize(resolution)
+        return -value if negative else value
+    raise ValueError('숫자 문자열을 안전하게 정규화하지 못했습니다.')
 
 
 def parse_korean_amount(text: str | None) -> float | None:
@@ -167,6 +197,21 @@ def compare(
     claim_value에 원문 문자열('2.20')을 주면 자릿수를 더 정확히 센다.
     단위를 모르거나 값을 못 읽으면 None → 노드가 unverifiable로 처리한다.
     """
+    if normalize_unit(claim_unit) in UNIT_SCALE:
+        try:
+            # 금액 크기에 비례하는 float 여유값 대신 원문 표시 정밀도만 사용한다.
+            reference = CStructuredAmount(stored_value=db_value).normalize()
+            raw = int(claim_value) if isinstance(claim_value, float) and claim_value.is_integer() else claim_value
+            document = DDocumentAmount(raw_value=raw, raw_unit=claim_unit).normalize()
+            result = compare_amounts(reference, document)
+        except (ValueError, TypeError):
+            return None
+        tolerance = max(result.tolerance_won, Decimal(str(min_tolerance)))
+        accepted = result.kind in ('exact', 'precision_compatible') or (
+            document.value_won * reference.value_won >= 0 and abs(result.difference_won) <= tolerance)
+        claim_won, db = float(document.value_won), float(reference.value_won)
+        return Comparison('match' if accepted else 'mismatch', claim_won, db,
+                          relative_diff(claim_won, db), float(tolerance))
     number = parse_number(claim_value) if isinstance(claim_value, str) else claim_value
     claim_won = to_won(number, claim_unit)
     tolerance = rounding_tolerance(claim_value, claim_unit)

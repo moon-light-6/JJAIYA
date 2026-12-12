@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TypedDict
 
 from fin_research.progress import report_progress
-from fin_research.llm.budget import BudgetExceeded
+from fin_research.llm.budget import BudgetExceeded, ProviderLimitViolation
 from fin_research.research.loop.executor import ResearchToolExecutor
 from fin_research.research.loop.planner import ResearchPlan, create_plan
 from fin_research.research.loop.router import ToolRoute, route_plan
@@ -72,7 +72,8 @@ def compose_tool_result(question: str, context: FinancialContext, state: ToolRes
             source_id = source_map[fact.id]
             numbers.append({"metric": fact.metric, "value": str(fact.value), "unit": fact.unit,
                             "context": context.model_dump(), "source_ids": [source_id],
-                            "account_name": fact.account_name, "statement_type": fact.statement_type})
+                            "account_name": fact.account_name, "statement_type": fact.statement_type,
+                            "amount_input": fact.amount_input.model_dump(mode="json") if fact.amount_input else None})
             lines.append(f"{LABELS.get(fact.metric,fact.account_name or fact.metric)}: {fact.value:,f}원 ({format_krw(fact.value)}) [{source_id}]")
             cited.append(source_id)
         for calculation in state["calculations"]:
@@ -203,6 +204,8 @@ def run_tool_research(question: str, context: FinancialContext, persist_director
                         "detail": history["query"]})
             update["trace"] = trace
             return update
+        except ProviderLimitViolation:
+            raise
         except BudgetExceeded as exc:
             # 앞 단계의 SQL 결과를 보존하면서 공통 예산 중단을 상위에 명시한다.
             trace.append({"tool": action, "status": "blocked", "detail": "공통 예산 초과"})
