@@ -43,6 +43,13 @@ def parser():
         cmd.add_argument('--actor', required=True, help='결정한 사람의 이름 또는 로컬 식별자')
         cmd.add_argument('--comment', default='')
         cmd.add_argument('--acknowledge-partial', action='store_true')
+    export = sub.add_parser('export-runs', help='실행 기록을 실행마다 JSON 파일로 내보내기 (Git 공유용)')
+    export.add_argument('--out', type=Path, default=ROOT / 'data/office_export')
+    export.add_argument('--run', action='append', dest='run_ids', help='이 실행만 (여러 번 지정 가능)')
+    export.add_argument('--live-only', action='store_true', help='실제 실행만 내보내기')
+    imported = sub.add_parser('import-runs', help='내보낸 JSON 파일 중 내 DB에 없는 실행만 들여오기')
+    imported.add_argument('--input', type=Path, default=ROOT / 'data/office_export')
+    imported.add_argument('--no-backup', action='store_true', help='들여오기 전 DB 백업(.bak)을 만들지 않기')
     demo = sub.add_parser('demo', help='실제 API 없이 전체 흐름 시연')
     demo.add_argument('--scripted-approvals', action='store_true', help='모의 시연에서만 승인 입력을 대체')
     return p
@@ -104,5 +111,22 @@ def main():
         import uvicorn
         from .api import create_app
         uvicorn.run(create_app(args.store, allow_live=args.allow_live), host=args.host, port=args.port)
+    elif args.command in ('export-runs', 'import-runs'):
+        print(exchange(args))
     else:
         asyncio.run(perform(args))
+
+
+def exchange(args) -> str:
+    """실행 기록 내보내기·들여오기. 모델·서비스를 만들지 않는다."""
+    from .run_export import export_runs, import_runs
+    db = args.store / 'office.sqlite3'
+    if args.command == 'export-runs':
+        r = export_runs(db, args.out, run_ids=args.run_ids, live_only=args.live_only)
+        lines = [f"내보내기: 새로 씀 {len(r['written'])} · 변경 없음 {len(r['unchanged'])} · "
+                 f"건너뜀 {len(r['skipped'])} → {args.out}"]
+    else:
+        r = import_runs(db, args.input, backup=not args.no_backup)
+        lines = [f"들여오기: 추가 {len(r['added'])} · 이미 있음 {len(r['existing'])} · 건너뜀 {len(r['skipped'])}"]
+    lines += [f'- 건너뜀 {name}: {reason}' for name, reason in r['skipped']]
+    return '\n'.join(lines)

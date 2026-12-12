@@ -1,0 +1,5 @@
+﻿model,repeat,run_id,wall_active_seconds,plan_status,status,error_type,output_error_count,parse_errors,reference_errors,request_errors,agent_task_failures,guard_failures,guard_rollbacks,calls,input_tokens,output_tokens,total_tokens,execution_seconds,report_ready,warnings,blocking
+gemini,1,89aed759100c4a5b8556583aba633ec7,17.99294430000009,awaiting_plan_approval,awaiting_plan_approval,,1,1,0,0,0,0,0,9,17521,1334,18855,17.985,False,0,0
+deepseek,1,08bad3b860c64fffbc4c60633fa1540f,215.01671190000343,guard_failed,guard_failed,GuardRejected,0,0,0,0,0,2,1,24,198153,41534,239687,214.984,False,4,0
+claude,1,16228cd8c024496497c16888fc580989,133.6845555999971,guard_failed,guard_failed,GuardRejected,0,0,0,0,0,2,1,24,212254,26412,238666,133.656,False,1,1
+gpt,1,460d0a6d8b3f400eb66cd430704eb89e,37.25164560000121,awaiting_plan_approval,awaiting_plan_approval,,1,1,0,0,0,0,0,13,39595,3647,43242,37.234,False,0,0
