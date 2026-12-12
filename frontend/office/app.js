@@ -12,6 +12,9 @@ let runEvents = [];
 let eventCursor = 0;
 let pollTimer = null;
 let currentRun = null;
+let runLoadSequence = 0;
+let runRefreshSequence = 0;
+let reportRequestSequence = 0;
 let planActionBusy = false;
 let planDecisionUncertain = false;
 let selectedReportKey = '';
@@ -30,6 +33,8 @@ let finalActionBusy = false;
 let finalDecisionUncertain = false;
 let finalReportText = '';
 let finalReportLoadedFor = '';
+let finalReportLoadingFor = '';
+let finalReportRenderedFor = '';
 const planDecisionIds = new Map();
 const finalDecisionIds = new Map();
 
@@ -367,6 +372,7 @@ const eventLabels = {
   tool_task_completed: '자료 처리 완료', tool_progress: '자료 처리 진행', approval_requested: '사람 승인 요청',
   human_decision: '사람 승인 결정', human_message: '사람 지시 전달', guard_checked: '검증 결과 기록',
   guard_rollback: '수정 요청', guard_exhausted: '검증 재시도 한도', research_requested: '추가 조사 요청',
+  execution_recovered: '실행 복구·재개',
   verification_result: '검증 결과 취합', execution_stopped: '실행 중단', agent_response_rejected: '응답 검증 및 재시도',
   human_question: '사람에게 질문', question_deferred: '질문 후속 처리 보류'
 };
@@ -732,7 +738,8 @@ function replayEvents() {
 }
 
 function eventAgentIds(event) {
-  return [event.agent_id, event.actor, event.from, event.to, event.recipient, ...(event.assignees || [])].filter(Boolean);
+  return [event.agent_id, event.actor, event.from, event.to, event.recipient, ...(event.assignees || []),
+    event.task?.actor, ...(event.task?.assignees || [])].filter(Boolean);
 }
 
 function eventSpeech(event) {
@@ -752,9 +759,10 @@ function displayAgentState(value) {
 }
 
 function statusFromEvents(id, events, run) {
-  const related = events.filter(event => event.agent_id === id || event.actor === id || event.assignees?.includes(id));
+  const related = events.filter(event => eventAgentIds(event).includes(id));
   const latest = related.at(-1);
   if (!latest) return replayMode ? '이전 활동 없음' : displayAgentState(run.agent_states?.[id]?.status) || '대기';
+  if (latest.kind === 'execution_recovered') return '실행 복구·재개';
   if (latest.kind === 'agent_task_failed' || latest.kind === 'task_failed' || latest.kind === 'agent_turn_failed') return '실패';
   if (latest.kind === 'agent_task_started' || latest.kind === 'task_started' || latest.kind === 'agent_turn_started') return '작업 중';
   if (latest.kind === 'agent_task_completed' || latest.kind === 'task_completed' || latest.kind === 'agent_turn_completed') return '작업 완료';
@@ -1242,6 +1250,7 @@ function renderActivity(run) {
   $('activity-caption').textContent = replayMode ? '저장된 이벤트를 순서대로 재생하고 있습니다. 실제 실행은 다시 호출되지 않습니다.' : '활성화와 메시지는 서버에 저장된 이벤트를 기준으로 표시합니다.';
   renderGuardSummary(run, events);
   renderGuardDetails(run, events);
+  renderErrorRecovery(run, events);
   renderVerificationPoints(run, events, currentGroup);
   const activeNames = currentEvent ? [...new Set(eventAgentIds(currentEvent))].map(id => agentNames[id] || id) : [];
   const footer = $('activity-footer');
@@ -1284,13 +1293,20 @@ function guardStatusLabel(passed, exists = true) {
   if (!exists) return '기록 없음';
   if (passed === true) return '통과';
   if (passed === false) return '실패';
-  return '미실행';
+  return '판정 미기록';
+}
+
+function guardIssues(result) {
+  const issues = [...(Array.isArray(result?.issues) ? result.issues : []),
+    ...(Array.isArray(result?.review?.issues) ? result.review.issues : [])];
+  return issues.filter((issue, index) => issues.findIndex(candidate => guardIssueSignature(candidate) === guardIssueSignature(issue)) === index);
 }
 
 function guardResultLabel(result, exists = true) {
-  if (!exists || !result) return exists ? '기록 없음' : '기록 없음';
+  if (!exists || !result) return '기록 없음';
   if (result.passed === false) return '실패';
-  if (result.passed === true && result.issues?.some(issue => issue.severity === 'warning')) return '경고';
+  if (result.passed === true && guardIssues(result).some(issue => issue.severity === 'blocking')) return '통과 · 차단 이슈 기록';
+  if (result.passed === true && guardIssues(result).some(issue => issue.severity === 'warning')) return '통과 · 잔여 경고 있음';
   return guardStatusLabel(result.passed);
 }
 
@@ -1308,7 +1324,7 @@ function guardStageLabel(stage) {
 function guardIssueRows(check) {
   return [
     ...(check.python?.issues || []).map(issue => ({issue, source: 'Python', check})),
-    ...(check.llm?.issues || check.llm?.review?.issues || []).map(issue => ({issue, source: 'E 독립 LLM', check})),
+    ...guardIssues(check.llm).map(issue => ({issue, source: 'E 독립 LLM', check})),
   ];
 }
 
@@ -1344,15 +1360,17 @@ function guardComparison(check) {
   const python = check.python;
   const llm = check.llm;
   const available = typeof python?.passed === 'boolean' && llm?.executed === true && typeof llm.passed === 'boolean';
-  const pythonIssues = (python?.issues || []).map(issue => [issue.code, issue.detail].filter(Boolean).join(': '));
-  const llmIssues = (llm?.issues || llm?.review?.issues || []).map(issue => [issue.code, issue.detail].filter(Boolean).join(': '));
+  const pythonRows = Array.isArray(python?.issues) ? python.issues : null;
+  const llmRows = Array.isArray(llm?.issues) || Array.isArray(llm?.review?.issues) ? guardIssues(llm) : null;
+  const pythonIssues = (pythonRows || []).map(issue => [issue.severity, issue.code, issue.detail].filter(Boolean).join(': '));
+  const llmIssues = (llmRows || []).map(issue => [issue.severity, issue.code, issue.detail].filter(Boolean).join(': '));
   return {
     available,
-    verdict: available ? python.passed === llm.passed ? '상태 일치' : '상태 불일치' : '비교 불가 · 결과 부족',
+    verdict: available ? python.passed === llm.passed ? (guardIssues(python).length || guardIssues(llm).length ? '판정 상태 일치 · 이슈 확인 필요' : '상태 일치') : '상태 불일치' : '비교 불가 · 결과 부족',
     pythonState: python ? guardResultLabel(python) : '기록 없음',
     llmState: guardLlmStatus(llm),
-    pythonIssues: python?.issues ? pythonIssues.join('\n') || '저장된 Python 이슈 없음' : 'Python 이슈 정보 없음',
-    llmIssues: llm?.issues ? llmIssues.join('\n') || '저장된 E 이슈 없음' : 'E 이슈 정보 없음',
+    pythonIssues: pythonRows ? pythonIssues.join('\n') || '저장된 Python 이슈 없음' : 'Python 이슈 정보 없음',
+    llmIssues: llmRows ? llmIssues.join('\n') || '저장된 E 이슈 없음' : 'E 이슈 정보 없음',
     opinion: llm?.review?.speech || llm?.review?.review || llm?.review?.summary || '검토 의견이 저장되지 않았습니다.',
     target: [guardStageLabel(check.stage), check.artifact ? Object.keys(check.artifact).join(', ') : ''].filter(Boolean).join(' · '),
   };
@@ -1396,7 +1414,9 @@ function appendGuardCheck(parent, check, index) {
     check.revision && '수정 회차 ' + check.revision, check.round !== undefined && '조사 라운드 ' + check.round,
     check.mode && (check.mode === 'mock' ? 'Mock' : 'Live')].filter(Boolean).join(' · ');
   headingCopy.append(createText('h4', '', '검증 회차 ' + attempt + ' · ' + guardStageLabel(check.stage)), createText('p', '', metadata));
-  title.append(headingCopy, createText('span', 'guard-state-chip' + (check.passed === true ? ' is-passed' : check.passed === false ? ' is-failed' : ''), check.passed === undefined ? '전체 판정 기록 없음' : check.passed ? '전체 통과' : '전체 실패'));
+  const checkIssues = [...(check.python?.issues || []), ...guardIssues(check.llm)];
+  const checkLabel = guardResultLabel({passed: check.passed, issues: checkIssues}, check.passed !== undefined);
+  title.append(headingCopy, createText('span', 'guard-state-chip' + (check.passed === true ? checkIssues.some(issue => issue.severity === 'warning') ? ' is-warning' : ' is-passed' : check.passed === false ? ' is-failed' : ''), checkLabel));
   card.append(title);
 
   const columns = createText('div', 'guard-check-columns', '');
@@ -1446,6 +1466,7 @@ function guardRecoveryEvents(events) {
   let recoveryStage = '';
   for (const event of events) {
     if (event.kind === 'guard_checked') timeline.push(event);
+    if (event.kind === 'execution_recovered') { timeline.push(event); recoveryStage = ''; continue; }
     if (event.kind === 'guard_rollback') { timeline.push(event); recoveryStage = event.stage || ''; continue; }
     if (event.kind === 'guard_exhausted') { timeline.push(event); recoveryStage = ''; continue; }
     if (recoveryStage && event.kind === 'guard_checked' && event.stage === recoveryStage) { recoveryStage = ''; continue; }
@@ -1471,16 +1492,30 @@ function renderGuardDetails(run, events) {
     ...(check.llm?.executed === true ? [{passed: check.llm.passed}] : []),
   ]);
   const issueRows = checks.flatMap(guardIssueRows);
-  const hasIssueLists = checks.some(check => Array.isArray(check.python?.issues) || Array.isArray(check.llm?.issues));
-  const warningCount = issueRows.filter(row => row.issue.severity === 'warning').length;
+  const hasIssueLists = checks.some(check => Array.isArray(check.python?.issues) || Array.isArray(check.llm?.issues) || Array.isArray(check.llm?.review?.issues));
   const failCount = units.filter(unit => unit.passed === false).length;
   const passCount = units.filter(unit => unit.passed === true).length;
   const currentIssueCount = hasCurrentIssues ? run.verification.issues.length : 0;
   const latestCheck = checks.at(-1);
+  const allIssues = [...issueRows];
+  if (hasCurrentIssues) for (const issue of run.verification.issues) {
+    if (!allIssues.some(row => guardIssueSignature(row.issue) === guardIssueSignature(issue))) allIssues.push({issue, source: '현재 검증 상태', check: latestCheck});
+  }
+  const uniqueIssueRows = allIssues.filter((row, index, rows) => rows.findIndex(candidate => guardIssueSignature(candidate.issue) === guardIssueSignature(row.issue)) === index);
+  const warningCount = uniqueIssueRows.filter(row => row.issue.severity === 'warning').length;
+  const blockingCount = uniqueIssueRows.filter(row => row.issue.severity === 'blocking').length;
+  const activeIssues = hasCurrentIssues ? run.verification.issues : latestCheck ? [
+    ...guardIssueRows(latestCheck).map(row => row.issue),
+  ].filter((issue, index, issues) => issues.findIndex(candidate => guardIssueSignature(candidate) === guardIssueSignature(issue)) === index) : [];
+  const activeWarningCount = activeIssues.filter(issue => issue.severity === 'warning').length;
+  const activeBlockingCount = activeIssues.filter(issue => issue.severity === 'blocking').length;
   const latestGuardEvent = [...events].reverse().find(event => ['guard_checked', 'guard_rollback', 'guard_exhausted'].includes(event.kind));
   let currentStatus = latestGuardEvent?.kind === 'guard_rollback' ? '보완 요청' : latestGuardEvent?.kind === 'guard_exhausted' ? '재시도 한도 초과' :
     latestGuardEvent?.kind === 'guard_checked' ? latestGuardEvent.passed === true ? '통과' : latestGuardEvent.passed === false ? '실패' : '판정 미기록' :
     latestCheck ? latestCheck.passed === true ? '통과' : latestCheck.passed === false ? '실패' : '판정 미기록' : '검증 기록 없음';
+
+  if (latestGuardEvent?.kind === 'guard_checked') currentStatus = guardResultLabel({passed: latestGuardEvent.passed, issues: guardIssues(latestGuardEvent)});
+  else if (!replayMode && latestCheck) currentStatus = guardResultLabel({passed: latestCheck.passed, issues: activeIssues});
 
   const overview = createText('section', 'guard-overview', '');
   overview.append(createText('h4', '', '전체 검증 현황'));
@@ -1500,8 +1535,10 @@ function renderGuardDetails(run, events) {
     addMetric('실패', String(failCount), failCount ? 'is-failed' : '');
   }
   if (hasIssueLists || hasCurrentIssues) {
-    const openWarningCount = hasCurrentIssues ? run.verification.issues.filter(issue => issue.severity === 'warning').length : 0;
-    addMetric('경고·보완 항목', String(warningCount + openWarningCount), warningCount || openWarningCount ? 'is-warning' : '');
+    addMetric('전체 기록 비차단 경고', String(warningCount), warningCount ? 'is-warning' : '');
+    addMetric('전체 기록 차단 이슈', String(blockingCount), blockingCount ? 'is-failed' : '');
+    addMetric('현재 잔여 경고', String(activeWarningCount), activeWarningCount ? 'is-warning' : '');
+    addMetric('현재 차단 이슈', String(activeBlockingCount), activeBlockingCount ? 'is-failed' : '');
     if (hasCurrentIssues) addMetric('현재 검증 이슈', String(currentIssueCount), currentIssueCount ? 'is-warning' : '');
   }
   overview.append(metrics);
@@ -1526,13 +1563,9 @@ function renderGuardDetails(run, events) {
     container.append(legacy);
   }
 
-  const allIssues = [...issueRows];
-  if (hasCurrentIssues) for (const issue of run.verification.issues) {
-    if (!allIssues.some(row => guardIssueSignature(row.issue) === guardIssueSignature(issue))) allIssues.push({issue, source: '현재 검증 상태', check: latestCheck});
-  }
   const issueSection = createText('section', 'guard-issues-section', '');
   const issueCountKnown = hasIssueLists || hasCurrentIssues;
-  issueSection.append(createText('h4', '', '오류 및 보완 항목' + (issueCountKnown ? ' · ' + allIssues.length + '건' : ' · 항목 수 기록 없음')));
+  issueSection.append(createText('h4', '', '오류 및 보완 항목' + (issueCountKnown ? ' · ' + uniqueIssueRows.length + '건' : ' · 항목 수 기록 없음')));
   if (!allIssues.length) issueSection.append(createText('p', 'report-empty', issueCountKnown ? '저장된 검증 이슈가 없습니다.' : '검증 이슈의 항목별 데이터가 저장되지 않았습니다.'));
   for (const row of allIssues) appendGuardIssue(issueSection, row.issue, row.source, row.check);
   container.append(issueSection);
@@ -1577,13 +1610,7 @@ function renderDetailedData(run) {
 
   renderGuardDetails(run, replayEvents());
 
-  const errors = $('error-records');
-  errors.replaceChildren(createText('h4', '', '오류 및 복구 기록'));
-  const errorEvents = runEvents.filter(event => /failed|rollback|retry|revision|error|rejected|stopped|exhausted/i.test(event.kind || '') || event.kind === 'guard_checked' && event.passed === false);
-  const issues = run.verification?.issues || [];
-  if (!errorEvents.length && !issues.length) errors.append(createText('p', 'report-empty', '저장된 오류, 복구 이벤트 또는 검증 이슈가 없습니다.'));
-  for (const event of errorEvents) errors.append(detailRecord(eventLabels[event.kind] || event.kind, [event.created_at && formatUpdatedAt(event.created_at), event.agent_id && (agentNames[event.agent_id] || event.agent_id), event.stage].filter(Boolean).join(' · '), eventSpeech(event), event));
-  for (const issue of issues) errors.append(detailRecord('검증 이슈 · ' + (issue.code || '코드 정보 없음'), [issue.severity, issue.target_key, issue.location].filter(Boolean).join(' · '), issue.detail || '', issue));
+  renderErrorRecovery(run, replayEvents());
 
   const allEvents = $('all-event-records');
   allEvents.replaceChildren(createText('h4', '', '전체 저장 이벤트 · ' + runEvents.length + '건'));
@@ -1594,8 +1621,28 @@ function renderDetailedData(run) {
   }
 }
 
+function renderErrorRecovery(run, events) {
+  const errors = $('error-records');
+  errors.replaceChildren(createText('h4', '', '오류 및 복구 기록'));
+  const errorEvents = events.filter(event => /failed|rollback|retry|revision|error|rejected|stopped|exhausted/i.test(event.kind || '') ||
+    event.kind === 'guard_checked' && event.passed === false || event.kind === 'execution_recovered');
+  const issues = replayMode ? [] : run.verification?.issues || [];
+  if (!errorEvents.length && !issues.length) errors.append(createText('p', 'report-empty', '저장된 오류, 복구 이벤트 또는 검증 이슈가 없습니다.'));
+  for (const event of errorEvents) {
+    const task = event.task || {};
+    const agentId = event.agent_id || event.actor || task.actor;
+    const meta = [event.created_at && formatUpdatedAt(event.created_at), agentId && (agentNames[agentId] || agentId),
+      event.stage || task.department].filter(Boolean).join(' · ');
+    const body = event.kind === 'execution_recovered' ? [task.work, task.task_id].filter(Boolean).join(' · ') : eventSpeech(event);
+    errors.append(detailRecord([event.seq && '#' + event.seq, eventLabels[event.kind] || event.kind].filter(Boolean).join(' · '), meta, body, event));
+  }
+  for (const issue of issues) errors.append(detailRecord('검증 이슈 · ' + (issue.code || '코드 정보 없음'),
+    [issue.severity, issue.target_key, issue.location].filter(Boolean).join(' · '), issue.detail || '', issue));
+}
+
 function selectDetailTab(tab) {
   activeDetailTab = tab;
+  if (tab === 'errors' && currentRun) renderErrorRecovery(currentRun, replayEvents());
   document.querySelectorAll('[data-detail-tab]').forEach(button => button.setAttribute('aria-selected', String(button.dataset.detailTab === tab)));
   document.querySelectorAll('[data-detail-section]').forEach(section => { section.hidden = section.dataset.detailSection !== tab; });
 }
@@ -1649,51 +1696,69 @@ function stopReplay() {
 }
 
 async function openFinalReport(final = false) {
-  if (!currentRun) return;
-  const runId = currentRun.run_id;
+  const run = currentRun;
+  if (!run || activeRunId !== run.run_id) return;
+  const runId = run.run_id;
+  const generation = runLoadSequence;
   showRunDetails('final-report');
   const kind = final ? 'final' : 'draft';
+  const key = runId + ':' + kind;
+  const requestSequence = ++reportRequestSequence;
+  finalReportRenderedFor = '';
   $('final-review-title').textContent = final ? '최종 승인 보고서' : '최종 보고서 검토';
   $('final-review-intro').textContent = final ? '서버가 최종 승인 상태로 반환한 보고서입니다.' : '최종 승인 전에 서버에 저장된 보고서 초안을 확인합니다.';
   $('final-review-state').className = 'final-review-state';
-  $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : currentRun.status === 'awaiting_final_approval' ? '초안 · 최종 승인 대기' : '초안 조회 중';
+  $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : run.status === 'awaiting_final_approval' ? '초안 · 최종 승인 대기' : '초안 조회 중';
   $('final-report-content').textContent = '';
   $('final-report-content').replaceChildren(createText('p', 'report-empty', '저장된 보고서 본문을 조회하고 있습니다.'));
   $('final-feedback').textContent = '';
   $('final-feedback').classList.remove('is-success');
-  $('approve-final').hidden = final || currentRun.status !== 'awaiting_final_approval';
-  $('reject-final').hidden = final || currentRun.status !== 'awaiting_final_approval';
+  $('approve-final').hidden = final || run.status !== 'awaiting_final_approval';
+  $('reject-final').hidden = final || run.status !== 'awaiting_final_approval';
   $('approve-final').disabled = true;
   $('reject-final').disabled = true;
   $('submit-final-reject').disabled = true;
   $('final-reject-wrap').hidden = true;
   $('recheck-final').hidden = !finalDecisionUncertain;
   $('final-ack-wrap').hidden = true;
-  renderFinalReportContext(currentRun, final, '');
-  if (finalReportLoadedFor === runId + ':' + kind && finalReportText) {
-    renderFinalReportContext(currentRun, final, finalReportText);
-    renderFinalMarkdown(finalReportText, currentRun);
-    updateFinalDecisionUI(currentRun);
+  $('final-acknowledge').checked = false;
+  $('final-reject-comment').value = '';
+  renderFinalReportContext(run, final, '');
+  finalReportLoadingFor = key;
+  updateFinalDecisionUI(run);
+  if (finalReportLoadedFor === key && finalReportText) {
+    finalReportLoadingFor = '';
+    renderFinalReportContext(run, final, finalReportText);
+    renderFinalMarkdown(finalReportText, run);
+    finalReportRenderedFor = key;
+    updateFinalDecisionUI(run);
     return;
   }
   try {
     const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/report?final=' + String(final), {headers: {Accept: 'text/markdown'}});
     const body = typeof response.text === 'function' ? await response.text() : (await response.json().catch(() => ({}))).detail || '';
+    if (!isCurrentRunLoad(runId, generation) || requestSequence !== reportRequestSequence || currentRun?.run_id !== runId) return;
     if (!response.ok) throw new Error(body || '보고서 조회에 실패했습니다.');
     finalReportText = body;
-    finalReportLoadedFor = runId + ':' + kind;
-    if (activeRunId === runId) {
-      renderFinalReportContext(currentRun, final, body);
-      renderFinalMarkdown(body, currentRun);
-    }
-    $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : currentRun.status === 'awaiting_final_approval' ? '서버 저장 초안 · 최종 승인 대기' : '서버 저장 초안';
+    finalReportLoadedFor = key;
+    finalReportLoadingFor = '';
+    renderFinalReportContext(run, final, body);
+    renderFinalMarkdown(body, run);
+    finalReportRenderedFor = key;
+    $('final-review-state').textContent = final ? '완료 상태 · 최종 보고서' : run.status === 'awaiting_final_approval' ? '서버 저장 초안 · 최종 승인 대기' : '서버 저장 초안';
     $('final-review-state').className = 'final-review-state' + (final ? ' is-final' : '');
-    updateFinalDecisionUI(currentRun);
+    updateFinalDecisionUI(run);
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation) || requestSequence !== reportRequestSequence || currentRun?.run_id !== runId) return;
+    finalReportLoadingFor = '';
+    finalReportText = '';
+    finalReportLoadedFor = '';
+    finalReportRenderedFor = '';
     $('final-report-content').textContent = '';
     $('final-report-content').replaceChildren(createText('p', 'report-empty', '보고서를 불러오지 못했습니다.'));
-    renderFinalReportContext(currentRun, final, '');
-    $('final-review-state').textContent = currentRun.status === 'needs_revision' ? '보완 대기 · 새 초안 작성 필요' : '보고서 조회 실패';
+    renderFinalReportContext(run, final, '');
+    updateFinalDecisionUI(run);
+    $('final-review-state').textContent = run.status === 'needs_revision' ? '보완 대기 · 새 초안 작성 필요' : '보고서 조회 실패';
     $('final-review-state').className = 'final-review-state is-error';
     $('final-feedback').textContent = error.message || '보고서 조회에 실패했습니다.';
   }
@@ -1887,14 +1952,23 @@ function renderFinalReportContext(run, final, markdown) {
     sources.append(card);
   }
   const latest = (run.guard_history || []).at(-1);
+  const finalGuardIssues = [
+    ...(latest?.python?.issues || []), ...guardIssues(latest?.llm), ...(run.verification?.issues || []),
+  ].filter((issue, index, issues) => issues.findIndex(candidate => guardIssueSignature(candidate) === guardIssueSignature(issue)) === index);
   const guard = $('final-report-guard');
   guard.replaceChildren();
-  const guardState = latest ? latest.passed === true ? '통과' : latest.passed === false ? '실패' : '판정 미기록' : run.verification ? '검증 결과만 저장됨' : '검증 기록 없음';
+  const guardState = latest ? guardResultLabel({passed: latest.passed, issues: finalGuardIssues}) : run.verification ? '검증 결과만 저장됨' : '검증 기록 없음';
   guard.append(createText('strong', '', '전체 Guard · ' + guardState));
-  guard.append(createText('span', '', 'Python · ' + (latest?.python ? latest.python.passed === true ? '통과' : latest.python.passed === false ? '실패' : '미실행' : '기록 없음')));
-  guard.append(createText('span', '', 'E 독립 검토 · ' + (latest?.llm?.executed ? latest.llm.passed === true ? '통과' : latest.llm.passed === false ? '실패' : '판정 미기록' : latest?.llm ? '미실행' : '기록 없음')));
-  guard.append(createText('span', '', '저장 이슈 · ' + (run.verification?.issues ? run.verification.issues.length + '건' : '상세 목록 없음')));
-  for (const issue of run.verification?.issues || []) guard.append(createText('span', '', [issue.severity, issue.code, issue.detail].filter(Boolean).join(' · ')));
+  guard.append(createText('span', '', 'Python · ' + (latest?.python ? guardResultLabel(latest.python) : '기록 없음')));
+  guard.append(createText('span', '', 'E 독립 검토 · ' + (latest?.llm ? guardLlmStatus(latest.llm) : '기록 없음')));
+  const warningCount = finalGuardIssues.filter(issue => issue.severity === 'warning').length;
+  const blockingCount = finalGuardIssues.filter(issue => issue.severity === 'blocking').length;
+  const otherIssueCount = finalGuardIssues.filter(issue => issue.severity !== 'warning' && issue.severity !== 'blocking').length;
+  guard.append(createText('span', '', '비차단 경고 · ' + (warningCount ? warningCount + '건' : '없음')));
+  guard.append(createText('span', '', '차단 이슈 · ' + (blockingCount ? blockingCount + '건' : '없음')));
+  if (otherIssueCount) guard.append(createText('span', '', '분류되지 않은 이슈 · ' + otherIssueCount + '건'));
+  if (!finalGuardIssues.length) guard.append(createText('span', '', run.verification?.issues ? '저장된 검증 이슈 없음' : '상세 이슈 목록 없음'));
+  for (const issue of finalGuardIssues) guard.append(createText('span', '', [issue.severity, issue.code, issue.detail].filter(Boolean).join(' · ')));
   const retries = Object.values(run.guard_retries || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
   if (Object.keys(run.guard_retries || {}).length) guard.append(createText('span', '', '저장된 보완 횟수 · ' + retries));
   const recoveryCount = runEvents.filter(event => ['guard_rollback', 'guard_checked', 'guard_exhausted'].includes(event.kind)).length;
@@ -1915,10 +1989,14 @@ function renderFinalReportContext(run, final, markdown) {
 }
 
 function updateFinalDecisionUI(run) {
+  if (!run || activeRunId !== run.run_id || currentRun?.run_id !== run.run_id) return;
   const issues = run.verification?.issues || [];
   const blocking = issues.some(issue => issue.severity === 'blocking');
   const acknowledge = issues.length > 0;
-  const draftReviewed = finalReportLoadedFor === run.run_id + ':draft' && Boolean(finalReportText.trim());
+  const draftKey = run.run_id + ':draft';
+  const draftReviewed = detailViewOpen && activeDetailTab === 'final-report' &&
+    finalReportLoadedFor === draftKey && finalReportRenderedFor === draftKey &&
+    finalReportLoadingFor !== draftKey && Boolean(finalReportText.trim());
   const issueList = $('final-issues');
   issueList.replaceChildren();
   for (const issue of issues) issueList.append(createText('p', 'report-empty', [issue.severity, issue.code, issue.detail].filter(Boolean).join(' · ')));
@@ -1941,9 +2019,11 @@ function finalDecisionId(run, action = 'approve') {
 
 async function submitFinalRejection() {
   if (!currentRun || currentRun.status !== 'awaiting_final_approval' || finalActionBusy || finalDecisionUncertain) return;
+  const runId = currentRun.run_id;
+  const generation = runLoadSequence;
+  if (finalReportRenderedFor !== runId + ':draft' || currentRun.run_id !== activeRunId) return;
   const comment = $('final-reject-comment').value.trim();
   if (!comment) { $('final-feedback').textContent = '보완이 필요한 내용을 입력해 주세요.'; return; }
-  const runId = currentRun.run_id;
   finalActionBusy = true;
   updateFinalDecisionUI(currentRun);
   $('final-feedback').textContent = '보완 요청을 제출하고 있습니다.';
@@ -1953,8 +2033,10 @@ async function submitFinalRejection() {
       method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'}, body: JSON.stringify(payload)
     });
     const result = await response.json().catch(() => ({}));
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (!response.ok) throw new Error(apiErrorMessage(result, '보완 요청에 실패했습니다.'));
     const snapshot = await loadRunSnapshot(runId);
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (snapshot.status !== 'needs_revision') throw new Error('서버에서 보완 대기 상태를 확인하지 못했습니다.');
     finalDecisionUncertain = false;
     finalReportText = '';
@@ -1964,8 +2046,10 @@ async function submitFinalRejection() {
     $('final-feedback').textContent = '보완 요청이 저장되었습니다. 기존 초안은 반려되었으며, 새 보고서가 생성되어야 합니다.';
     $('final-feedback').classList.add('is-success');
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     try {
       const snapshot = await loadRunSnapshot(runId);
+      if (!isCurrentRunLoad(runId, generation)) return;
       renderRun(snapshot);
       if (snapshot.status === 'needs_revision') {
         finalDecisionUncertain = false;
@@ -1976,30 +2060,40 @@ async function submitFinalRejection() {
         $('final-feedback').classList.add('is-success');
       } else $('final-feedback').textContent = error.message || '보완 요청에 실패했습니다.';
     } catch {
+      if (!isCurrentRunLoad(runId, generation)) return;
       finalDecisionUncertain = true;
       updateFinalDecisionUI(currentRun);
       $('final-feedback').textContent = (error.message || '보완 요청에 실패했습니다.') + ' 서버 상태를 확인할 수 없어 중복 요청을 막았습니다.';
     }
   } finally {
-    finalActionBusy = false;
-    if (currentRun) updateFinalDecisionUI(currentRun);
+    if (isCurrentRunLoad(runId, generation)) {
+      finalActionBusy = false;
+      if (currentRun) updateFinalDecisionUI(currentRun);
+    }
   }
 }
 
 async function recheckFinalStatus() {
   if (!currentRun) return;
+  const runId = currentRun.run_id;
+  const generation = runLoadSequence;
   try {
-    const snapshot = await loadRunSnapshot(currentRun.run_id);
+    const snapshot = await loadRunSnapshot(runId);
+    if (!isCurrentRunLoad(runId, generation)) return;
     finalDecisionUncertain = false;
     renderRun(snapshot);
     await openFinalReport(snapshot.status === 'completed');
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     $('final-feedback').textContent = error.message || '현재 승인 상태를 조회하지 못했습니다.';
   }
 }
 
 async function approveFinalReport() {
   if (!currentRun || currentRun.status !== 'awaiting_final_approval' || finalActionBusy || finalDecisionUncertain) return;
+  const runId = currentRun.run_id;
+  const generation = runLoadSequence;
+  if (finalReportRenderedFor !== runId + ':draft' || currentRun.run_id !== activeRunId) return;
   const issues = currentRun.verification?.issues || [];
   if (issues.some(issue => issue.severity === 'blocking')) {
     $('final-feedback').textContent = '차단 수준 검증 이슈가 있어 최종 승인을 요청하지 않았습니다.';
@@ -2009,7 +2103,6 @@ async function approveFinalReport() {
     $('final-feedback').textContent = '남은 검증 이슈를 확인하고 인지 표시를 해 주세요.';
     return;
   }
-  const runId = currentRun.run_id;
   finalActionBusy = true;
   updateFinalDecisionUI(currentRun);
   $('final-feedback').textContent = '최종 승인 요청 중';
@@ -2019,8 +2112,10 @@ async function approveFinalReport() {
       body: JSON.stringify({decision_id: finalDecisionId(currentRun), actor: 'A', approve: true, comment: '', acknowledge_partial: issues.length > 0 && $('final-acknowledge').checked})
     });
     const result = await response.json().catch(() => ({}));
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (!response.ok) throw new Error(apiErrorMessage(result, '최종 승인에 실패했습니다.'));
     const snapshot = await loadRunSnapshot(runId);
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (snapshot.status !== 'completed') throw new Error('승인 응답에서 완료 상태를 확인하지 못했습니다. 서버 상태를 다시 조회해 주세요.');
     finalDecisionUncertain = false;
     renderRun(snapshot);
@@ -2028,8 +2123,10 @@ async function approveFinalReport() {
     $('final-feedback').classList.add('is-success');
     await openFinalReport(true);
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     try {
       const snapshot = await loadRunSnapshot(runId);
+      if (!isCurrentRunLoad(runId, generation)) return;
       renderRun(snapshot);
       if (snapshot.status === 'completed') {
         finalDecisionUncertain = false;
@@ -2040,17 +2137,21 @@ async function approveFinalReport() {
         $('final-feedback').textContent = error.message || '최종 승인에 실패했습니다.';
       }
     } catch {
+      if (!isCurrentRunLoad(runId, generation)) return;
       finalDecisionUncertain = true;
       updateFinalDecisionUI(currentRun);
       $('final-feedback').textContent = (error.message || '최종 승인에 실패했습니다.') + ' 서버 상태를 확인할 수 없어 재승인을 막았습니다. 상태를 다시 확인해 주세요.';
     }
   } finally {
-    finalActionBusy = false;
-    if (currentRun) updateFinalDecisionUI(currentRun);
+    if (isCurrentRunLoad(runId, generation)) {
+      finalActionBusy = false;
+      if (currentRun) updateFinalDecisionUI(currentRun);
+    }
   }
 }
 
 function renderRun(run) {
+  if (!run || activeRunId !== run.run_id) return;
   currentRun = run;
   const target = run.request?.targets?.[0] || {};
   $('run-company').textContent = target.company || '기업 정보 없음';
@@ -2073,6 +2174,19 @@ function renderRun(run) {
   renderDetailedData(run);
   if (run.status === 'awaiting_final_approval' || run.status === 'completed') updateFinalDecisionUI(run);
   $('topbar-title').textContent = compactRequest(run.request?.request || '실행 진행');
+  if (detailViewOpen && activeDetailTab === 'final-report') {
+    const final = run.status === 'completed';
+    const draft = run.status === 'awaiting_final_approval';
+    if (!final && !draft) {
+      detailViewOpen = false;
+      activeDetailTab = 'organization';
+      $('run-detail-view').hidden = true;
+      $('activity-main').hidden = ['awaiting_plan_approval', 'ready'].includes(run.status);
+    } else {
+      const reportKey = run.run_id + ':' + (final ? 'final' : 'draft');
+      if (finalReportLoadedFor !== reportKey && finalReportLoadingFor !== reportKey) void openFinalReport(final);
+    }
+  }
 }
 
 function formatRunDuration(run) {
@@ -2176,17 +2290,20 @@ async function loadRunSnapshot(runId) {
   const response = await fetch('/api/office/runs/' + encodeURIComponent(runId), {headers: {Accept: 'application/json'}});
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(apiErrorMessage(data, '실행 상태를 확인하지 못했습니다.'));
-  planDecisionUncertain = false;
   return data;
 }
 
 async function recheckPlanStatus() {
   if (!currentRun || planActionBusy) return;
+  const runId = currentRun.run_id;
+  const generation = runLoadSequence;
   planActionBusy = true;
   renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
   setPlanFeedback('서버의 최신 승인 상태를 확인 중…');
   try {
-    const snapshot = await loadRunSnapshot(currentRun.run_id);
+    const snapshot = await loadRunSnapshot(runId);
+    if (!isCurrentRunLoad(runId, generation)) return;
+    planDecisionUncertain = false;
     renderRun(snapshot);
     setPlanFeedback(snapshot.status === 'ready'
       ? '계획 승인이 저장되어 있습니다. 승인 요청은 다시 보내지 않습니다.'
@@ -2194,36 +2311,47 @@ async function recheckPlanStatus() {
         ? '아직 승인 대기 상태입니다. 계획을 확인한 뒤 다시 결정할 수 있습니다.'
         : '최신 실행 상태를 불러왔습니다.', true);
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     planDecisionUncertain = true;
     setPlanFeedback(error.message || '승인 상태를 확인하지 못했습니다.');
   } finally {
-    planActionBusy = false;
-    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    if (isCurrentRunLoad(runId, generation)) {
+      planActionBusy = false;
+      if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    }
   }
 }
 
 async function resumeApprovedPlan() {
   if (!currentRun || currentRun.status !== 'ready' || planActionBusy) return;
+  const runId = currentRun.run_id;
+  const generation = runLoadSequence;
   planActionBusy = true;
   renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
   setPlanFeedback('승인은 저장되어 있습니다. 승인 요청을 다시 보내지 않고 실행 재개를 요청합니다.', true);
   try {
-    const response = await fetch('/api/office/runs/' + encodeURIComponent(currentRun.run_id) + '/advance', {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/advance', {
       method: 'POST', headers: {Accept: 'application/json'}
     });
     const result = await response.json().catch(() => ({}));
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (!response.ok || result.accepted !== true) throw new Error(apiErrorMessage(result, '실행 재개를 요청하지 못했습니다.'));
     setPlanFeedback('실행 재개가 접수되었습니다. 실제 이벤트를 확인하고 있습니다.', true);
-    await refreshRun(currentRun.run_id);
+    await refreshRun(runId, generation);
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     try {
-      const snapshot = await loadRunSnapshot(currentRun.run_id);
-      if (activeRunId === snapshot.run_id) renderRun(snapshot);
+      const snapshot = await loadRunSnapshot(runId);
+      if (!isCurrentRunLoad(runId, generation)) return;
+      renderRun(snapshot);
     } catch {}
+    if (!isCurrentRunLoad(runId, generation)) return;
     setPlanFeedback((error.message || '실행 재개 요청에 실패했습니다.') + ' 승인 상태는 유지됩니다. 실행 재개만 다시 시도할 수 있습니다.');
   } finally {
-    planActionBusy = false;
-    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    if (isCurrentRunLoad(runId, generation)) {
+      planActionBusy = false;
+      if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    }
   }
 }
 
@@ -2248,6 +2376,7 @@ async function submitPlanDecision(approve) {
   }
 
   const runId = currentRun.run_id;
+  const generation = runLoadSequence;
   planActionBusy = true;
   renderPlanReview(currentRun, target);
   setPlanFeedback(approve ? '계획 승인 요청 중…' : '보완 사유와 함께 반려 요청 중…');
@@ -2257,9 +2386,11 @@ async function submitPlanDecision(approve) {
       body: JSON.stringify({decision_id: planDecisionId(currentRun, approve), actor: 'A', approve, comment, acknowledge_partial: false})
     });
     const result = await response.json().catch(() => ({}));
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (!response.ok) throw new Error(apiErrorMessage(result, approve ? '계획 승인에 실패했습니다.' : '계획 반려에 실패했습니다.'));
     const snapshot = result.status ? result : await loadRunSnapshot(runId);
-    if (activeRunId === runId) renderRun(snapshot);
+    if (!isCurrentRunLoad(runId, generation)) return;
+    renderRun(snapshot);
     if (approve) {
       if (snapshot.status !== 'ready') throw new Error('승인 API 응답에서 승인 상태를 확인하지 못했습니다. 현재 상태를 조회한 뒤 실행 재개를 시도하세요.');
       setPlanFeedback('계획이 승인되었습니다. 실행을 재개합니다.', true);
@@ -2269,21 +2400,26 @@ async function submitPlanDecision(approve) {
     }
     setRunError('계획 반려가 저장되었습니다. 실행 상태가 ' + (runStatusLabels[snapshot.status] || snapshot.status) + '로 변경되었습니다.');
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation)) return;
     if (approve) {
       try {
         const snapshot = await loadRunSnapshot(runId);
-        if (activeRunId === runId) renderRun(snapshot);
+        if (!isCurrentRunLoad(runId, generation)) return;
+        renderRun(snapshot);
         if (snapshot.status === 'ready') {
           setPlanFeedback('승인 상태를 서버에서 확인했습니다. 승인 요청은 다시 보내지 않고 실행 재개만 할 수 있습니다.', true);
         } else setPlanFeedback(error.message || '계획 승인에 실패했습니다.');
       } catch {
+        if (!isCurrentRunLoad(runId, generation)) return;
         planDecisionUncertain = true;
         setPlanFeedback((error.message || '계획 승인에 실패했습니다.') + ' 서버 상태를 확인할 수 없습니다. 아래에서 상태를 다시 확인해 주세요.');
       }
     } else setPlanFeedback(error.message || '계획 반려에 실패했습니다.');
   } finally {
-    planActionBusy = false;
-    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    if (isCurrentRunLoad(runId, generation)) {
+      planActionBusy = false;
+      if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+    }
   }
 }
 
@@ -2345,49 +2481,135 @@ function setRunError(message = '') {
   $('run-error').hidden = !message;
 }
 
-async function showRun(runId) {
-  if (!runId) return;
-  if (activeRunId !== runId) {
-    selectedAgentId = '';
-    activityFilter = 'all';
-  }
-  activeRunId = runId;
-  planDecisionUncertain = false;
-  runEvents = [];
-  eventCursor = 0;
-  if (pollTimer) clearTimeout(pollTimer);
-  try { window.history?.replaceState({}, '', '?run_id=' + encodeURIComponent(runId)); } catch {}
-  setRunError('');
-  setScreen('progress');
-  $('run-company').textContent = '실행 정보를 불러오는 중';
-  $('run-id').textContent = '실행 ID · ' + runId;
-  $('run-status').textContent = '불러오는 중';
-  $('event-list').replaceChildren(createText('p', 'event-empty', '저장된 이벤트를 불러오는 중입니다.'));
-  await refreshRun(runId);
+function isCurrentRunLoad(runId, generation) {
+  return activeRunId === runId && runLoadSequence === generation;
 }
 
-async function refreshRun(runId) {
-  if (activeRunId !== runId) return;
+function clearFinalReportPresentation(message = '보고서가 선택되면 이곳에서 확인할 수 있습니다.') {
+  finalReportText = '';
+  finalReportLoadedFor = '';
+  finalReportLoadingFor = '';
+  finalReportRenderedFor = '';
+  $('final-report-content').textContent = '';
+  $('final-report-content').replaceChildren(createText('p', 'report-empty', message));
+  $('final-report-meta').replaceChildren();
+  $('final-report-toc').replaceChildren(createText('p', 'report-empty', '목차가 만들어지면 이곳에 표시됩니다.'));
+  $('final-report-sources').replaceChildren(createText('p', 'report-empty', '보고서 및 실행에 저장된 근거를 확인합니다.'));
+  $('final-report-guard').replaceChildren();
+  $('final-report-approval').replaceChildren();
+  $('final-issues').replaceChildren();
+  $('final-report-guard-link').hidden = true;
+  $('final-review-state').textContent = message;
+  $('final-review-state').className = 'final-review-state';
+  $('final-feedback').textContent = '';
+  $('final-feedback').classList.remove('is-success');
+  $('approve-final').hidden = true;
+  $('reject-final').hidden = true;
+  $('approve-final').disabled = true;
+  $('reject-final').disabled = true;
+  $('submit-final-reject').disabled = true;
+  $('recheck-final').hidden = true;
+  $('final-reject-wrap').hidden = true;
+  $('final-ack-wrap').hidden = true;
+  $('final-acknowledge').checked = false;
+  $('final-reject-comment').value = '';
+}
+
+function resetRunScopedState(reportWasOpen) {
+  if (replayTimer) clearTimeout(replayTimer);
+  replayTimer = null;
+  replayMode = false;
+  replayPlaying = false;
+  replayIndex = -1;
+  selectedAgentId = '';
+  selectedReportKey = '';
+  selectedReportAgentId = '';
+  activityFilter = 'all';
+  lastTransferSeq = null;
+  runEvents = [];
+  eventCursor = 0;
+  currentRun = null;
+  planActionBusy = false;
+  planDecisionUncertain = false;
+  finalActionBusy = false;
+  finalDecisionUncertain = false;
+  if (reportWasOpen) activeDetailTab = 'final-report';
+  else if (!detailViewOpen) activeDetailTab = 'organization';
+  clearFinalReportPresentation('새 실행의 보고서를 확인하고 있습니다.');
+  $('plan-reject-reason').value = '';
+  $('plan-feedback').textContent = '';
+  $('plan-feedback').classList.remove('is-success');
+  $('run-layout').hidden = true;
+  $('plan-review').hidden = true;
+  $('activity-main').hidden = true;
+  $('run-detail-view').hidden = true;
+  $('event-list').replaceChildren(createText('p', 'event-empty', '저장된 이벤트를 불러오는 중입니다.'));
+  $('run-company').textContent = '실행 정보를 불러오는 중';
+  $('run-id').textContent = '실행 ID';
+  $('run-status').textContent = '불러오는 중';
+  $('run-duration').textContent = '실행 시간 · 불러오는 중';
+  setRunError('');
+}
+
+function scheduleRunPoll(runId, generation, delay) {
+  if (!isCurrentRunLoad(runId, generation)) return;
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => {
+    if (!isCurrentRunLoad(runId, generation)) return;
+    pollTimer = null;
+    return refreshRun(runId, generation);
+  }, delay);
+}
+
+async function showRun(runId) {
+  if (!runId) return;
+  if (activeRunId === runId) return refreshRun(runId, runLoadSequence);
+  const reportWasOpen = detailViewOpen && activeDetailTab === 'final-report';
+  activeRunId = runId;
+  const generation = ++runLoadSequence;
+  runRefreshSequence += 1;
+  reportRequestSequence += 1;
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = null;
+  resetRunScopedState(reportWasOpen);
+  try { window.history?.replaceState({}, '', '?run_id=' + encodeURIComponent(runId)); } catch {}
+  setScreen('progress');
+  $('run-id').textContent = '실행 ID · ' + runId;
+  await refreshRun(runId, generation);
+}
+
+async function refreshRun(runId, generation = runLoadSequence) {
+  if (!isCurrentRunLoad(runId, generation)) return;
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = null;
+  const refreshSequence = ++runRefreshSequence;
+  const after = eventCursor;
   try {
     const path = '/api/office/runs/' + encodeURIComponent(runId);
     const [runResponse, eventsResponse] = await Promise.all([
       fetch(path, {headers: {Accept: 'application/json'}}),
-      fetch(path + '/events?after=' + eventCursor, {headers: {Accept: 'application/json'}})
+      fetch(path + '/events?after=' + after, {headers: {Accept: 'application/json'}})
     ]);
-    const runData = await runResponse.json().catch(() => ({}));
+    if (!isCurrentRunLoad(runId, generation) || refreshSequence !== runRefreshSequence) return;
+    const [runData, eventData] = await Promise.all([
+      runResponse.json().catch(() => ({})),
+      eventsResponse.json().catch(() => ({})),
+    ]);
+    if (!isCurrentRunLoad(runId, generation) || refreshSequence !== runRefreshSequence) return;
     if (!runResponse.ok) throw new Error(apiErrorMessage(runData, '실행 정보를 불러오지 못했습니다.'));
-    const eventData = await eventsResponse.json().catch(() => ({}));
     if (!eventsResponse.ok) throw new Error(apiErrorMessage(eventData, '실행 이벤트를 불러오지 못했습니다.'));
+    if (runData.run_id && runData.run_id !== runId) throw new Error('요청한 실행과 다른 실행 정보가 반환되었습니다.');
     if (Array.isArray(eventData)) {
       runEvents.push(...eventData);
       if (eventData.length) eventCursor = Math.max(eventCursor, ...eventData.map(event => Number(event.seq) || 0));
     }
     setRunError('');
     renderRun(runData);
-    if (!terminalStatuses.has(runData.status)) pollTimer = setTimeout(() => refreshRun(runId), 2500);
+    if (!terminalStatuses.has(runData.status)) scheduleRunPoll(runId, generation, 2500);
   } catch (error) {
+    if (!isCurrentRunLoad(runId, generation) || refreshSequence !== runRefreshSequence) return;
     setRunError((error.message || '실행 정보를 불러오지 못했습니다.') + ' · 잠시 후 다시 확인합니다.');
-    pollTimer = setTimeout(() => refreshRun(runId), 5000);
+    scheduleRunPoll(runId, generation, 5000);
   }
 }
 

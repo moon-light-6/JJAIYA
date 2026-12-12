@@ -72,6 +72,7 @@ function loadOfficeApp(options = {}) {
   const eventFilters = ['all', 'task', 'report', 'verification', 'approval'].map(filter => new Element('filter-' + filter, {eventFilter: filter}));
   const calls = [];
   const timers = [];
+  let nextTimerId = 0;
   let createdRun = options.run || null;
   const events = config.events || [
     {seq: 1, created_at: '2026-01-02T03:04:05Z', kind: 'request_received', mode: 'mock'},
@@ -102,6 +103,7 @@ function loadOfficeApp(options = {}) {
   };
   const fetch = async (url, options = {}) => {
     calls.push({url, options});
+    if (typeof config.fetch === 'function') return config.fetch(url, options);
     if (options.method === 'POST' && url === '/api/office/runs') {
       const payload = JSON.parse(options.body);
       const target = payload.targets[0];
@@ -151,9 +153,63 @@ function loadOfficeApp(options = {}) {
     return {ok: true, status: 200, json: async () => []};
   };
   const context = {document, fetch, URLSearchParams, window: {scrollTo() {}, location: {search: options.search || '', pathname: '/'}, history: {replaceState() {}}}, console,
-    setTimeout(fn, delay) { timers.push({fn, delay}); return timers.length; }, clearTimeout() {}};
+    setTimeout(fn, delay) { const timer = {id: ++nextTimerId, fn, delay, cleared: false}; timers.push(timer); return timer.id; },
+    clearTimeout(id) { const timer = timers.find(item => item.id === id); if (timer) timer.cleared = true; }};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../frontend/office/app.js'), 'utf8'), context);
   return {element, years, scopes, quickCards, detailTabs, detailSections, eventFilters, calls, timers, getRun: () => createdRun};
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((resolvePromise, rejectPromise) => { resolve = resolvePromise; reject = rejectPromise; });
+  return {promise, resolve, reject};
+}
+
+function jsonResponse(value, status = 200) {
+  return {ok: status >= 200 && status < 300, status, json: async () => value};
+}
+
+function textResponse(value, status = 200) {
+  return {ok: status >= 200 && status < 300, status, text: async () => value};
+}
+
+function qaRun(runId, status, extra = {}) {
+  const target = {company: 'QA 회사 ' + runId, corp_code: '12345678', fiscal_year: 2025,
+    scope: 'consolidated', rcept_no: '20260101000000'};
+  const key = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
+  return {
+    run_id: runId, status, revision: 1, request: {mode: 'mock', request: '검수 요청 ' + runId, targets: [target]},
+    organization: {departments: {}}, agent_states: {}, department_reports: [], meetings: [],
+    guard_history: [], guard_retries: {}, verification_history: [], verification: {issues: []},
+    plans: {[key]: {objective: '검수 계획', subtopics: [], focus: [], notes: []}}, decisions: {},
+    findings: {}, evidences: {}, drafts: {}, report: '', ...extra,
+  };
+}
+
+function qaFetch({runs, events, reports, detailHandlers = {}, eventHandlers = {}, reportHandlers = {}}) {
+  return async (url, options = {}) => {
+    if (url === '/api/office/runs' && options.method !== 'POST') return jsonResponse(runs.map(run => ({run_id: run.run_id, status: run.status, updated_at: run.updated_at || ''})));
+    const match = url.match(/^\/api\/office\/runs\/([^/?]+)(?:\/events(?:\?after=(\d+))?|\/report\?final=(true|false))?$/);
+    if (!match) return jsonResponse({});
+    const [, runId, after, final] = match;
+    if (url.includes('/report?final=')) {
+      if (reportHandlers[runId]) return reportHandlers[runId](url, options);
+      return reports?.[runId] ? textResponse(reports[runId][final === 'true' ? 'final' : 'draft']) : textResponse('report not found', 409);
+    }
+    if (url.includes('/events?after=')) {
+      if (eventHandlers[runId]) return eventHandlers[runId](url, options);
+      return jsonResponse((events?.[runId] || []).filter(event => Number(event.seq) > Number(after || 0)));
+    }
+    if (detailHandlers[runId]) return detailHandlers[runId](url, options);
+    const run = runs.find(item => item.run_id === runId);
+    return run ? jsonResponse(run) : jsonResponse({detail: 'missing'}, 404);
+  };
+}
+
+async function settleUi() {
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
 }
 
 test('chat request is preserved, invalid conditions do not POST, and valid mock payload follows the API contract', async () => {
@@ -684,6 +740,64 @@ test('detail tabs render saved meetings, Python and E checks, errors, and the or
   assert.equal(detailSections.find(section => section.dataset.detailSection === 'events').hidden, false);
 });
 
+test('Guard summary exposes nested E warnings separately from passed verdicts and final report', async () => {
+  const warning = {code: 'number_not_in_source', severity: 'warning', detail: '원문 수치 근거를 추가 확인해야 합니다.'};
+  const check = {
+    stage: 'report', attempt: 2, passed: true, mode: 'live',
+    python: {passed: true, issues: []},
+    llm: {enabled: true, executed: true, passed: true, reviewer: 'E', origin: 'live',
+      review: {speech: '검토문에서 일부 수치 확인이 필요하다고 언급했습니다.', issues: [warning]}},
+  };
+  const run = {
+    run_id: 'guard-nested-warning', status: 'awaiting_final_approval', request: {mode: 'live', targets: []},
+    organization: {departments: {}}, agent_states: {}, guard_history: [check],
+    verification: {issues: [warning]},
+  };
+  const {element, detailTabs} = loadOfficeApp({run, events: [], search: '?run_id=guard-nested-warning'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'verification').listeners.click();
+  const guardText = treeText(element('verification-records'));
+  assert.match(guardText, /통과 · 잔여 경고 있음/);
+  assert.match(guardText, /현재 잔여 경고/);
+  assert.match(guardText, /number_not_in_source/);
+  assert.match(guardText, /검토문에서 일부 수치 확인이 필요/);
+  assert.doesNotMatch(guardText, /저장된 E 이슈 없음/);
+  await element('review-final-button').listeners.click();
+  const finalGuard = treeText(element('final-report-guard'));
+  assert.match(finalGuard, /전체 Guard · 통과 · 잔여 경고 있음/);
+  assert.match(finalGuard, /비차단 경고 · 1건/);
+  assert.match(finalGuard, /차단 이슈 · 없음/);
+  assert.match(finalGuard, /number_not_in_source/);
+  assert.match(treeText(element('final-report-meta')), /Live 실행/);
+});
+
+test('Guard keeps Python failure, E pass, blocking issues, and missing E execution distinct', async () => {
+  const run = {
+    run_id: 'guard-independent-verdicts', status: 'guard_failed', request: {mode: 'mock', targets: []},
+    organization: {departments: {}}, agent_states: {}, guard_history: [{
+      stage: 'collection', attempt: 2, passed: false, mode: 'mock',
+      python: {passed: false, issues: [{code: 'PY-NUMBER', severity: 'blocking', detail: '수치가 원문과 다릅니다.'}]},
+      llm: {enabled: true, executed: true, passed: true, review: {speech: '텍스트 검토 의견', issues: [{code: 'E-NUMBER', severity: 'warning', detail: '수치 확인 권고'}]}},
+    }, {
+      stage: 'plan', attempt: 1, passed: null, mode: 'mock',
+      python: {passed: null, issues: []}, llm: {enabled: true, executed: false},
+    }],
+    verification: {issues: [{code: 'PY-NUMBER', severity: 'blocking', detail: '수치가 원문과 다릅니다.'}]},
+  };
+  const {element, detailTabs} = loadOfficeApp({run, events: [], search: '?run_id=guard-independent-verdicts'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'verification').listeners.click();
+  const guardText = treeText(element('verification-records'));
+  assert.match(guardText, /실패/);
+  assert.match(guardText, /통과 · 잔여 경고 있음/);
+  assert.match(guardText, /차단 이슈/);
+  assert.match(guardText, /수치가 원문과 다릅니다/);
+  assert.match(guardText, /미실행/);
+  assert.match(guardText, /Mock/);
+});
+
 test('Guard summary opens the verification tab and missing checks stay an explicit empty state', async () => {
   const run = {run_id: 'guard-empty', status: 'completed', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
   const {element, detailTabs, detailSections} = loadOfficeApp({run, events: [], search: '?run_id=guard-empty'});
@@ -859,4 +973,306 @@ test('blocking verification issues prevent a final decision request and failed a
   await new Promise(resolve => setImmediate(resolve));
   assert.match(failed.element('final-feedback').textContent, /final decision failed/);
   assert.equal(failed.getRun().status, 'awaiting_final_approval');
+});
+
+test('switching between completed runs replaces the report and returning restores the matching report', async () => {
+  const runA = qaRun('completed-A', 'completed');
+  const runB = qaRun('completed-B', 'completed');
+  const runs = [runA, runB];
+  const reports = {[runA.run_id]: {final: '# final-report-A'}, [runB.run_id]: {final: '# final-report-B'}};
+  const {element} = loadOfficeApp({runs, reports, fetch: qaFetch({runs, events: {}, reports})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('view-final-report').listeners.click();
+  assert.match(treeText(element('final-report-content')), /final-report-A/);
+  assert.match(treeText(element('final-report-meta')), /completed-A/);
+
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /final-report-B/);
+  assert.doesNotMatch(treeText(element('final-report-content')), /final-report-A/);
+  assert.match(treeText(element('final-report-meta')), /completed-B/);
+
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /final-report-A/);
+  assert.doesNotMatch(treeText(element('final-report-content')), /final-report-B/);
+  assert.match(treeText(element('final-report-meta')), /completed-A/);
+});
+
+test('an open report panel follows the new run status and loads its draft instead of the previous final report', async () => {
+  const completed = qaRun('completed-run', 'completed');
+  const awaiting = qaRun('awaiting-run', 'awaiting_final_approval');
+  const runs = [completed, awaiting];
+  const reports = {[completed.run_id]: {final: '# completed-final'}, [awaiting.run_id]: {draft: '# awaiting-draft'}};
+  const {element, calls} = loadOfficeApp({runs, reports, fetch: qaFetch({runs, events: {}, reports})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('view-final-report').listeners.click();
+  assert.match(treeText(element('final-report-content')), /completed-final/);
+
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /awaiting-draft/);
+  assert.doesNotMatch(treeText(element('final-report-content')), /completed-final/);
+  assert.ok(calls.some(call => call.url.endsWith('/report?final=false')));
+  assert.equal(element('approve-final').hidden, false);
+  assert.equal(element('approve-final').disabled, false);
+});
+
+test('switching from a report to a run without a report clears it and closes the report panel', async () => {
+  const completed = qaRun('completed-with-report', 'completed');
+  const noReport = qaRun('failed-without-report', 'failed');
+  const runs = [completed, noReport];
+  const reports = {[completed.run_id]: {final: '# private-report-A'}};
+  const {element} = loadOfficeApp({runs, reports, fetch: qaFetch({runs, events: {}, reports})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('view-final-report').listeners.click();
+  assert.match(treeText(element('final-report-content')), /private-report-A/);
+
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  assert.equal(element('run-detail-view').hidden, true);
+  assert.doesNotMatch(treeText(element('final-report-content')), /private-report-A/);
+  assert.match(treeText(element('final-report-content')), /새 실행의 보고서를 확인/);
+});
+
+test('a late report response from the previous run cannot replace current report text or metadata', async () => {
+  const runA = qaRun('late-report-A', 'completed');
+  const runB = qaRun('current-report-B', 'completed');
+  const runs = [runA, runB];
+  const pendingA = deferred();
+  const reports = {[runB.run_id]: {final: '# report-B'}};
+  const reportHandlers = {[runA.run_id]: () => pendingA.promise};
+  const {element} = loadOfficeApp({runs, fetch: qaFetch({runs, events: {}, reports, reportHandlers})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  const oldReportRequest = element('view-final-report').listeners.click();
+  await settleUi();
+
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /report-B/);
+  pendingA.resolve(textResponse('# late-report-A'));
+  await oldReportRequest;
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /report-B/);
+  assert.doesNotMatch(treeText(element('final-report-content')), /late-report-A/);
+  assert.match(treeText(element('final-report-meta')), /current-report-B/);
+});
+
+test('late run-detail and event responses from another run are ignored', async () => {
+  const runA = qaRun('late-detail-A', 'completed');
+  const runB = qaRun('detail-B', 'completed');
+  const runs = [runA, runB];
+  const pendingA = deferred();
+  const pendingEventsA = deferred();
+  const {element} = loadOfficeApp({runs, fetch: qaFetch({runs, events: {[runB.run_id]: [{seq: 1, kind: 'agent_message', message: {speech: 'only-B-event'}}]}, reports: {},
+    detailHandlers: {[runA.run_id]: () => pendingA.promise}, eventHandlers: {[runA.run_id]: () => pendingEventsA.promise}})});
+  await settleUi();
+  const oldLoad = element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  pendingA.resolve(jsonResponse(runA));
+  pendingEventsA.resolve(jsonResponse([{seq: 9, kind: 'agent_message', message: {speech: 'stale-A-event'}}]));
+  await oldLoad;
+  await settleUi();
+  assert.equal(element('run-id').textContent.includes(runB.run_id), true);
+  assert.match(element('run-company').textContent, new RegExp(runB.request.targets[0].company));
+  assert.match(treeText(element('event-list')), /only-B-event/);
+  assert.doesNotMatch(treeText(element('event-list')), /stale-A-event/);
+});
+
+test('a late failure from the previous run cannot change current error state or schedule another retry', async () => {
+  const runA = qaRun('late-error-A', 'completed');
+  const runB = qaRun('error-B', 'completed');
+  const runs = [runA, runB];
+  const pendingA = deferred();
+  const {element, timers} = loadOfficeApp({runs, fetch: qaFetch({runs, events: {}, reports: {}, detailHandlers: {[runA.run_id]: () => pendingA.promise}})});
+  await settleUi();
+  const oldLoad = element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  const retriesBefore = timers.filter(timer => timer.delay === 5000 && !timer.cleared).length;
+  pendingA.reject(new Error('stale run A failure'));
+  await oldLoad;
+  assert.equal(element('run-error').hidden, true);
+  assert.doesNotMatch(element('run-error').textContent, /stale run A/);
+  assert.equal(timers.filter(timer => timer.delay === 5000 && !timer.cleared).length, retriesBefore);
+});
+
+test('fast run switches discard earlier polls and do not append old run events', async () => {
+  const runA = qaRun('rapid-A', 'researching');
+  const runB = qaRun('rapid-B', 'researching');
+  const runC = qaRun('rapid-C', 'completed');
+  runA.updated_at = '2026-01-01T00:00:00Z';
+  runB.updated_at = '2026-01-02T00:00:00Z';
+  runC.updated_at = '2026-01-03T00:00:00Z';
+  const runs = [runA, runB, runC];
+  const lateA = deferred();
+  const lateB = deferred();
+  let aLoads = 0;
+  let bLoads = 0;
+  const detailHandlers = {
+    [runA.run_id]: () => ++aLoads === 1 ? jsonResponse(runA) : lateA.promise,
+    [runB.run_id]: () => ++bLoads === 1 ? lateB.promise : jsonResponse(runB),
+  };
+  const eventHandlers = {[runA.run_id]: () => jsonResponse([{seq: 1, kind: 'agent_message', speech: 'A-event'}])};
+  const reports = {[runC.run_id]: {final: '# report-C'}};
+  const {element, timers} = loadOfficeApp({runs, fetch: qaFetch({runs, events: {[runB.run_id]: [{seq: 1, kind: 'agent_message', speech: 'B-event'}]}, reports, detailHandlers, eventHandlers})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  const pollA = timers.find(timer => timer.delay === 2500 && !timer.cleared);
+  assert.ok(pollA);
+  pollA.cleared = true;
+  const pollPromise = pollA.fn();
+  await settleUi();
+
+  const loadB = element('history-list').children[1].listeners.click();
+  await settleUi();
+  await element('history-list').children[2].listeners.click();
+  await settleUi();
+  lateB.resolve(jsonResponse(runB));
+  lateA.resolve(jsonResponse(runA));
+  await Promise.all([loadB, pollPromise]);
+  await settleUi();
+  assert.equal(element('run-id').textContent.includes(runC.run_id), true);
+  assert.doesNotMatch(treeText(element('event-list')), /A-event|B-event/);
+  assert.equal(timers.filter(timer => timer.delay === 2500 && !timer.cleared).length, 0);
+});
+
+test('ordinary polling preserves selected agent and log filter for the same run', async () => {
+  const run = qaRun('stable-poll-run', 'researching', {organization: {departments: {
+    research: {leader: 'C', members: ['D'], name: '조사'},
+  }}});
+  let detailCalls = 0;
+  let eventCalls = 0;
+  const nextEvents = deferred();
+  const {element, timers, eventFilters} = loadOfficeApp({runs: [run], search: '?run_id=stable-poll-run', fetch: qaFetch({runs: [run], events: {}, reports: {},
+    detailHandlers: {[run.run_id]: () => { detailCalls += 1; return jsonResponse(run); }},
+    eventHandlers: {[run.run_id]: () => { eventCalls += 1; return eventCalls === 1 ? jsonResponse([{seq: 1, kind: 'agent_message', agent_id: 'C', speech: 'initial'}]) : nextEvents.promise; }},
+  })});
+  await settleUi();
+  const node = collectNodes(element('agent-canvas'), item => item.dataset.agentId === 'C')[0];
+  assert.ok(node);
+  node.listeners.click();
+  eventFilters.find(filter => filter.dataset.eventFilter === 'report').listeners.click();
+  const poll = timers.find(timer => timer.delay === 2500 && !timer.cleared);
+  assert.ok(poll);
+  poll.cleared = true;
+  const refresh = poll.fn();
+  await settleUi();
+  nextEvents.resolve(jsonResponse([{seq: 2, kind: 'agent_message', agent_id: 'C', speech: 'next'}]));
+  await refresh;
+  assert.equal(eventFilters.find(filter => filter.dataset.eventFilter === 'report').attributes['aria-pressed'], 'true');
+  assert.equal(collectNodes(element('agent-canvas'), item => item.dataset.agentId === 'C' && /is-selected/.test(item.className)).length, 1);
+  assert.match(element('activity-log-scope').textContent, /C/);
+});
+
+test('final approval stays disabled until the current run draft is rendered and cannot target the prior report', async () => {
+  const runA = qaRun('approval-report-A', 'awaiting_final_approval');
+  const runB = qaRun('approval-report-B', 'awaiting_final_approval');
+  const runs = [runA, runB];
+  const pendingB = deferred();
+  const reports = {[runA.run_id]: {draft: '# draft-A'}};
+  const {element, calls} = loadOfficeApp({runs, fetch: qaFetch({runs, events: {}, reports, reportHandlers: {[runB.run_id]: () => pendingB.promise}})});
+  await settleUi();
+  await element('history-list').children[0].listeners.click();
+  await settleUi();
+  await element('review-final-button').listeners.click();
+  assert.match(treeText(element('final-report-content')), /draft-A/);
+  assert.equal(element('approve-final').disabled, false);
+
+  await element('history-list').children[1].listeners.click();
+  await settleUi();
+  assert.match(treeText(element('final-report-meta')), /approval-report-B/);
+  assert.equal(element('approve-final').disabled, true);
+  await element('approve-final').listeners.click();
+  assert.equal(calls.some(call => call.options.method === 'POST' && call.url.endsWith('/decisions/final')), false);
+
+  pendingB.resolve(textResponse('# draft-B'));
+  await settleUi();
+  assert.match(treeText(element('final-report-content')), /draft-B/);
+  assert.doesNotMatch(treeText(element('final-report-content')), /draft-A/);
+  assert.equal(element('approve-final').disabled, false);
+});
+
+
+test('execution recovery is included after the failed task in the error and recovery tab', async () => {
+  const run = {
+    run_id: 'recovery-detail-run', status: 'interrupted', request: {mode: 'mock', targets: []},
+    organization: {departments: {writing: {leader: 'F', members: [], name: 'writing'}}}, agent_states: {F: {status: 'failed'}},
+  };
+  const events = [
+    {seq: 675, created_at: '2026-12-10T14:46:31.394927Z', kind: 'agent_task_failed', agent_id: 'F', task_id: 'writing:F:2', error_type: 'CancelledError'},
+    {seq: 676, created_at: '2026-12-10T14:47:32.653938Z', kind: 'execution_recovered', task: {task_id: 'writing:F:2', department: 'writing', actor: 'F', work: 'writing_report'}},
+  ];
+  const {element, detailTabs} = loadOfficeApp({run, events, search: '?run_id=recovery-detail-run'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'errors').listeners.click();
+  const text = treeText(element('error-records'));
+  assert.ok(text.indexOf('#675') >= 0);
+  assert.ok(text.indexOf('#676') > text.indexOf('#675'));
+  assert.match(text, /CancelledError/);
+  assert.ok(text.includes('\uC2E4\uD589 \uBCF5\uAD6C\u00B7\uC7AC\uAC1C'));
+  assert.match(text, /writing_report/);
+});
+
+test('Guard rollback and exhausted events remain visible in the error and recovery tab', async () => {
+  const run = {run_id: 'guard-recovery-detail', status: 'guard_failed', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
+  const events = [
+    {seq: 20, created_at: '2026-12-10T14:00:00Z', kind: 'guard_rollback', stage: 'collection', attempt: 1, feedback: 'repair requested'},
+    {seq: 21, created_at: '2026-12-10T14:01:00Z', kind: 'guard_exhausted', stage: 'collection', attempt: 2},
+  ];
+  const {element, detailTabs} = loadOfficeApp({run, events, search: '?run_id=guard-recovery-detail'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'errors').listeners.click();
+  const text = treeText(element('error-records'));
+  assert.ok(text.indexOf('#20') >= 0);
+  assert.ok(text.indexOf('#21') > text.indexOf('#20'));
+  assert.match(text, /guard_rollback/);
+  assert.match(text, /guard_exhausted/);
+});
+
+test('normal execution shows no fabricated recovery record', async () => {
+  const run = {run_id: 'no-recovery-detail', status: 'completed', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
+  const events = [{seq: 1, created_at: '2026-01-01T00:00:00Z', kind: 'task_completed', work: 'normal task'}];
+  const {element, detailTabs} = loadOfficeApp({run, events, search: '?run_id=no-recovery-detail'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'errors').listeners.click();
+  const text = treeText(element('error-records'));
+  assert.equal(element('error-records').children.length, 2);
+  assert.ok(!text.includes('\uC2E4\uD589 \uBCF5\uAD6C\u00B7\uC7AC\uAC1C'));
+});
+
+test('error and recovery events in the detail tab follow the replay cursor and latest position', async () => {
+  const run = {run_id: 'recovery-replay-detail', status: 'interrupted', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
+  const events = [
+    {seq: 675, kind: 'agent_task_failed', agent_id: 'F', error_type: 'CancelledError'},
+    {seq: 676, kind: 'execution_recovered', task: {actor: 'F', department: 'writing', work: 'writing_report'}},
+  ];
+  const {element, detailTabs} = loadOfficeApp({run, events, search: '?run_id=recovery-replay-detail'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('playback-first').listeners.click();
+  element('view-run-details').listeners.click();
+  detailTabs.find(tab => tab.dataset.detailTab === 'errors').listeners.click();
+  let text = treeText(element('error-records'));
+  assert.match(text, /#675/);
+  assert.doesNotMatch(text, /#676/);
+  element('playback-next').listeners.click();
+  text = treeText(element('error-records'));
+  assert.ok(text.indexOf('#676') > text.indexOf('#675'));
+  element('playback-live').listeners.click();
+  text = treeText(element('error-records'));
+  assert.ok(text.indexOf('#676') > text.indexOf('#675'));
 });
