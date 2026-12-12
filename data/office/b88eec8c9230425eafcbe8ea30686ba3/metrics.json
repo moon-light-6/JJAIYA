@@ -1,0 +1,90 @@
+{
+  "run_id": "b88eec8c9230425eafcbe8ea30686ba3",
+  "number_mode": "cards",
+  "targets": [
+    "이마트 2025"
+  ],
+  "numeric_accuracy": {
+    "method": "fact_cards",
+    "numbers": 38,
+    "verified": 38,
+    "rate": 1.0
+  },
+  "citation_accuracy": {
+    "citations": 0,
+    "valid": 0,
+    "rate": null
+  },
+  "transfer_errors": {
+    "collection": {
+      "first_attempt_errors": 1,
+      "checked": 3,
+      "rate": 0.3333
+    },
+    "report": {
+      "first_attempt_errors": 0,
+      "checked": 5,
+      "rate": 0.0
+    },
+    "writer_fallback": {
+      "sections": 0,
+      "of": 5
+    }
+  },
+  "requirement_coverage": {
+    "questions": 11,
+    "counts": {
+      "not_found": 7,
+      "not_researched": 3,
+      "answered": 1
+    },
+    "rate": 0.0909,
+    "required_items_missing": []
+  },
+  "efficiency": {
+    "status": "guard_failed",
+    "total_tokens": 1315448,
+    "calls": 62,
+    "seconds": 616.9,
+    "tokens_by_agent": {
+      "B": 79413,
+      "C": 204370,
+      "D": 445448,
+      "E": 185978,
+      "F": 400239
+    },
+    "guard_retries": 2
+  },
+  "guard_effect": {
+    "llm_guard_enabled": true,
+    "plan": {
+      "checks": 1,
+      "first_attempt_blocked": 0,
+      "python_blocking": {},
+      "llm_blocking": {},
+      "retried": 0,
+      "resolved_by_retry": 0
+    },
+    "collection": {
+      "checks": 2,
+      "first_attempt_blocked": 1,
+      "python_blocking": {
+        "bare_number": 1
+      },
+      "llm_blocking": {},
+      "retried": 1,
+      "resolved_by_retry": 1
+    },
+    "report": {
+      "checks": 2,
+      "first_attempt_blocked": 1,
+      "python_blocking": {},
+      "llm_blocking": {
+        "unresolved_fact_placeholders": 1
+      },
+      "retried": 1,
+      "resolved_by_retry": 0
+    },
+    "guard_failed": true
+  }
+}
