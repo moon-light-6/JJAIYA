@@ -27,7 +27,26 @@ class Element {
     };
   }
   addEventListener(type, listener) { this.listeners[type] = listener; }
-  setAttribute(name, value) { this.attributes[name] = value; }
+  setAttribute(name, value) { this.attributes[name] = value; if (name === 'class') this.className = value; }
+  getBoundingClientRect() {
+    if (this.id === 'agent-canvas') return {left: 0, top: 0, width: 600, height: 400};
+    const centers = {A: [300, 48], B: [90, 168], C: [230, 168], D: [230, 300], E: [370, 168], F: [510, 168]};
+    const [x, y] = centers[this.dataset.agentId] || [0, 0];
+    return {left: x - 32, top: y - 32, width: 64, height: 64};
+  }
+  querySelectorAll(selector) {
+    const className = selector.startsWith('.') ? selector.slice(1) : '';
+    const matches = [];
+    const visit = node => {
+      for (const child of node.children || []) {
+        if (className && String(child.className || '').split(/\s+/).includes(className)) matches.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return matches;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
   focus() { this.focused = true; }
@@ -68,6 +87,7 @@ function loadOfficeApp(options = {}) {
   const document = {
     getElementById: element,
     createElement: tag => new Element(tag),
+    createElementNS: (namespace, tag) => new Element(tag),
     querySelectorAll(selector) {
       if (selector === 'img[data-icon]') return [];
       if (selector === '.quick-card') return quickCards;
@@ -535,6 +555,62 @@ test('activity canvas uses organization and latest stored event, and does not in
   assert.match(filteredElement('activity-history').children[0].children[1].textContent, /에이전트 보고/);
 });
 
+test('agent selection shows stored details and filters the log to that agent', async () => {
+  const run = {
+    run_id: 'agent-detail-run', status: 'verifying', request: {mode: 'mock', targets: []},
+    organization: {human_manager: 'A', departments: {
+      planning: {name: '계획 수립', leader: 'B', members: []},
+      research: {name: '재무·문서 조사', leader: 'C', members: ['D']},
+      verification: {name: '독립 검증', leader: 'E', members: []},
+      writing: {name: '보고서 작성', leader: 'F', members: []},
+    }},
+    agent_states: {B: {status: 'working'}, F: {status: 'standby'}},
+    department_reports: [
+      {agent_id: 'C', report: '저장된 C 취합 보고'},
+      {agent_id: 'C', worker_reports: [{agent_id: 'D', task_kind: 'document', speech: '저장된 D 보고'}]},
+    ],
+    agent_reviews: [{agent_id: 'E', phase: 'guard_collection', passed: false, review: 'E 검토에서 확인 필요'}],
+  };
+  const events = [
+    {seq: 1, created_at: '2026-02-01T00:00:01Z', kind: 'task_started', actor: 'B', assignees: ['D'], work: '주석 원문 조사'},
+    {seq: 2, created_at: '2026-02-01T00:00:02Z', kind: 'human_message', actor: 'A', recipient: 'D', text: '우발채무 주석을 우선 확인'},
+    {seq: 3, created_at: '2026-02-01T00:00:03Z', kind: 'agent_message', agent_id: 'D', recipient: 'C', message: {speech: '소송 주석을 확인했습니다.'}},
+    {seq: 4, created_at: '2026-02-01T00:00:04Z', kind: 'guard_checked', agent_id: 'E', stage: 'collection', passed: false, detail: '확인 필요'},
+  ];
+  const {element, eventFilters} = loadOfficeApp({run, events, search: '?run_id=agent-detail-run'});
+  await new Promise(resolve => setImmediate(resolve));
+  const nodes = collectNodes(element('agent-canvas'), node => node.dataset.agentId);
+  assert.deepEqual(['A', 'B', 'C', 'D', 'E', 'F'].map(id => nodes.some(node => node.dataset.agentId === id)), [true, true, true, true, true, true]);
+  for (const id of ['A', 'B', 'C', 'D', 'E', 'F']) {
+    nodes.find(node => node.dataset.agentId === id).listeners.click();
+    assert.equal(element('agent-detail-panel').hidden, false);
+    assert.equal(element('agent-detail-id').textContent, 'ID · ' + id);
+  }
+
+  nodes.find(node => node.dataset.agentId === 'D').listeners.click();
+  assert.match(element('agent-detail-department').textContent, /재무·문서 조사 · 구성원/);
+  assert.equal(element('agent-detail-task').textContent, '주석 원문 조사');
+  assert.equal(element('agent-detail-instruction').textContent, '우발채무 주석을 우선 확인');
+  assert.equal(element('agent-detail-report').textContent, '소송 주석을 확인했습니다.');
+  assert.equal(element('activity-history').children.length, 3);
+  eventFilters.find(button => button.dataset.eventFilter === 'report').listeners.click();
+  assert.equal(element('activity-history').children.length, 2);
+  assert.equal(element('activity-log-scope').textContent, 'D · 문서 조사 일꾼 관련');
+
+  nodes.find(node => node.dataset.agentId === 'E').listeners.click();
+  assert.equal(element('agent-detail-verification').children.length, 2);
+  assert.match(element('agent-detail-verification').children[0].textContent, /검증 결과 기록.*이슈/);
+  assert.match(element('agent-detail-verification').children[1].textContent, /E 검토에서 확인 필요/);
+  nodes.find(node => node.dataset.agentId === 'C').listeners.click();
+  assert.match(element('agent-detail-report').textContent, /저장된 C 취합 보고/);
+  nodes.find(node => node.dataset.agentId === 'F').listeners.click();
+  assert.equal(element('agent-detail-report').textContent, '기록 없음');
+  assert.equal(element('agent-detail-verification').children[0].textContent, '기록 없음');
+  element('clear-agent-selection').listeners.click();
+  assert.equal(element('agent-detail-panel').hidden, true);
+  assert.equal(element('activity-log-scope').textContent, '전체 에이전트');
+});
+
 test('terminal stored events can be replayed and replay state is distinct from the run status', async () => {
   const run = {
     run_id: 'replay-run', status: 'completed', request: {mode: 'mock', targets: [{company: '기업'}]},
@@ -550,6 +626,9 @@ test('terminal stored events can be replayed and replay state is distinct from t
   element('playback-first').listeners.click();
   assert.equal(element('activity-mode').textContent, '기록 재생 · 실제 실행 아님');
   assert.equal(element('playback-position').textContent, '1 / 2');
+  assert.equal(element('agent-detail-id').textContent, 'ID · C');
+  assert.equal(collectNodes(element('agent-canvas'), node => node.dataset.agentId && /is-active/.test(node.className)).length, 2);
+  assert.equal(collectNodes(element('agent-canvas'), node => node.className === 'agent-route-line').length, 1);
   element('playback-speed').value = '500';
   element('playback-speed').listeners.change();
   assert.equal(element('playback-mode-label').textContent, '기록 재생 · 실제 실행 아님');
@@ -557,12 +636,17 @@ test('terminal stored events can be replayed and replay state is distinct from t
   assert.match(element('activity-transfer').children[0].textContent, /C.*D/);
   element('playback-toggle').listeners.click();
   assert.equal(element('playback-toggle').textContent, '재생');
+  assert.equal(element('playback-position').textContent, '1 / 2');
   element('playback-toggle').listeners.click();
   assert.equal(element('playback-toggle').textContent, '일시정지');
   element('playback-next').listeners.click();
   assert.equal(element('playback-position').textContent, '2 / 2');
+  assert.equal(element('agent-detail-id').textContent, 'ID · D');
+  assert.equal(collectNodes(element('agent-canvas'), node => node.className === 'agent-route-line').length, 1);
   element('playback-live').listeners.click();
   assert.match(element('activity-mode').textContent, /Mock 실행/);
+  assert.equal(element('playback-position').textContent, '2 / 2');
+  assert.equal(element('agent-detail-report').textContent, '근거를 보고합니다.');
 });
 
 test('detail tabs render saved meetings, Python and E checks, errors, and the ordered event payloads', async () => {

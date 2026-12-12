@@ -24,6 +24,7 @@ let replayIndex = -1;
 let replayTimer = null;
 let replayIntervalMs = 1000;
 let activityFilter = 'all';
+let selectedAgentId = '';
 let lastTransferSeq = null;
 let finalActionBusy = false;
 let finalDecisionUncertain = false;
@@ -176,6 +177,8 @@ async function createAnalysis(event) {
 
 function startNewChat() {
   activeRunId = '';
+  selectedAgentId = '';
+  activityFilter = 'all';
   if (pollTimer) clearTimeout(pollTimer);
   try { window.history?.replaceState({}, '', window.location.pathname || '/'); } catch {}
   requestInput.value = '';
@@ -781,11 +784,19 @@ function appendActivityAgent(parent, id, department, isLeader, isHuman, events, 
   const active = Boolean(currentEvent && eventAgentIds(currentEvent).includes(id));
   const verifying = id === 'E' && currentEvent && /guard|verif|review/i.test(currentEvent.kind || '');
   const statusClass = /실패|failed|error/i.test(state) ? ' is-failed' : /완료|통과|completed|done/i.test(state) ? ' is-completed' : /작업 중|진행|working|running/i.test(state) ? ' is-working' : '';
-  const card = createText('article', 'activity-agent' + (isHuman ? ' is-human' : '') + statusClass + (verifying ? ' is-verifying' : '') + (active ? ' is-active' : ''), '');
+  const card = createText('article', 'activity-agent' + (isHuman ? ' is-human' : '') + statusClass + (verifying ? ' is-verifying' : '') + (active ? ' is-active' : '') + (selectedAgentId === id ? ' is-selected' : ''), '');
   card.dataset.agentId = id;
+  card.setAttribute('role', 'button');
+  card.setAttribute('tabindex', '0');
+  card.setAttribute('aria-pressed', String(selectedAgentId === id));
+  card.addEventListener('click', () => selectActivityAgent(id));
+  card.addEventListener('keydown', event => {
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectActivityAgent(id); }
+  });
   const head = createText('div', 'activity-agent-head', '');
   const glyphs = {A: '♙', B: '✦', C: '⌕', D: '▤', E: '✓', F: '✎'};
   const circle = createText('span', 'agent-node-circle', '');
+  circle.dataset.agentId = id;
   circle.setAttribute('aria-hidden', 'true');
   circle.append(createText('span', 'agent-node-glyph', glyphs[id] || '•'));
   head.append(createText('strong', '', agentNames[id] || id));
@@ -917,8 +928,158 @@ function setReplayEvent(index) {
   replayMode = true;
   replayPlaying = false;
   replayIndex = Math.max(0, Math.min(index, runEvents.length - 1));
+  selectedAgentId = eventAgentIds(runEvents[replayIndex])[0] || '';
   lastTransferSeq = null;
   renderActivity(currentRun);
+}
+
+function selectActivityAgent(id) {
+  selectedAgentId = id || '';
+  if (currentRun) renderActivity(currentRun);
+}
+
+function agentDepartment(run, id) {
+  const structure = actualOrgStructure(run);
+  if (structure.managerId === id) return '조직 최상위 · 사람 총괄';
+  for (const department of structure.departments) {
+    if (department.leader === id) return department.name + ' · 부서장';
+    if (department.members.includes(id)) return department.name + ' · 구성원';
+  }
+  return '소속 정보 없음';
+}
+
+function isInstructionForAgent(event, id) {
+  if (event.kind === 'task_started' && (event.assignees || []).includes(id)) return true;
+  if (event.kind === 'agent_task_started' && event.agent_id === id) return true;
+  if (['human_message', 'human_question', 'question_deferred'].includes(event.kind) && (event.recipient === id || event.to === id)) return true;
+  const route = eventRoute(event);
+  const recipients = route ? Array.isArray(route.to) ? route.to : [route.to] : [];
+  return recipients.includes(id) && (route?.from || '') !== id;
+}
+
+function verificationAgentMatches(record, id) {
+  const candidates = [record.agent_id, record.reviewer, record.reviewer_id, record.target_agent,
+    record.llm?.agent_id, record.llm?.reviewer, record.python?.agent_id];
+  return candidates.includes(id);
+}
+
+function reportRecordsForAgent(run, id) {
+  if (replayMode) return [];
+  const records = [];
+  for (const report of run.department_reports || []) {
+    if (report.agent_id === id) records.push(report);
+    const workerReports = Array.isArray(report.worker_reports) ? report.worker_reports : Object.values(report.worker_reports || {});
+    for (const worker of workerReports) if (worker?.agent_id === id) records.push(worker);
+  }
+  return records;
+}
+
+function reportRecordText(record) {
+  return record.speech || record.message?.speech || record.report?.speech || record.report || record.content || JSON.stringify(record);
+}
+
+function renderAgentDetails(run, events) {
+  const panel = $('agent-detail-panel');
+  panel.hidden = !selectedAgentId;
+  if (!selectedAgentId) return;
+  const id = selectedAgentId;
+  const recentEvents = events.filter(event => eventAgentIds(event).includes(id));
+  const state = statusFromEvents(id, events, run);
+  const stateData = replayMode ? {} : run.agent_states?.[id] || {};
+  const taskEvent = [...recentEvents].reverse().find(event =>
+    (event.kind === 'task_started' && (event.assignees || []).includes(id)) ||
+    (event.kind === 'agent_task_started' && event.agent_id === id));
+  const instructionEvent = [...events].reverse().find(event => isInstructionForAgent(event, id));
+  const reportEvent = [...recentEvents].reverse().find(event => event.kind === 'agent_message' && event.agent_id === id && event.message?.speech);
+  const storedReports = reportRecordsForAgent(run, id);
+  const task = taskEvent?.work || (taskEvent?.task_id ? reportTaskLabel(taskEvent.task_id) : '') ||
+    stateData.current_task?.work || stateData.task || (stateData.task_id ? reportTaskLabel(stateData.task_id) : '');
+  const role = agentRoles[id] || (id === 'A' ? '사람 승인 및 총괄' : '역할 기록 없음');
+  $('agent-detail-title').textContent = agentNames[id] || id;
+  $('agent-detail-role').textContent = role;
+  $('agent-detail-status').textContent = state || '기록 없음';
+  $('agent-detail-id').textContent = 'ID · ' + id;
+  $('agent-detail-department').textContent = agentDepartment(run, id);
+  $('agent-detail-task').textContent = task || '기록 없음';
+  $('agent-detail-instruction').textContent = instructionEvent ? eventSpeech(instructionEvent) || eventDescription(instructionEvent) || '기록 없음' : '기록 없음';
+  $('agent-detail-report').textContent = reportEvent ? eventSpeech(reportEvent) : storedReports.length ? storedReports.slice(-3).reverse().map(reportRecordText).join('\n\n') : '기록 없음';
+
+  const verification = $('agent-detail-verification');
+  verification.replaceChildren();
+  const verificationEvents = recentEvents.filter(event => eventCategory(event) === 'verification');
+  const verificationRecords = replayMode ? [] : [
+    ...(run.guard_history || []).filter(record => verificationAgentMatches(record, id)).map(record => ({record, source: '검증 상태'})),
+    ...(run.agent_reviews || []).filter(record => verificationAgentMatches(record, id)).map(record => ({record, source: '독립 검토'})),
+  ];
+  for (const event of verificationEvents.slice(-4).reverse()) {
+    const passed = event.passed ?? event.python?.passed ?? event.llm?.passed;
+    const stateLabel = passed === true ? '통과' : passed === false ? '이슈' : '기록';
+    const row = createText('p', 'agent-verification-record' + (passed === true ? ' is-passed' : passed === false ? ' is-error' : ''),
+      [eventLabels[event.kind] || event.kind, event.stage, stateLabel, eventSpeech(event)].filter(Boolean).join(' · '));
+    verification.append(row);
+  }
+  for (const {record, source} of verificationRecords.slice(-4).reverse()) {
+    const passed = record.passed ?? record.llm?.passed ?? record.python?.passed;
+    const row = createText('p', 'agent-verification-record' + (passed === true ? ' is-passed' : passed === false ? ' is-error' : ''),
+      [source, record.stage || record.phase, passed === true ? '통과' : passed === false ? '이슈' : '', record.feedback || record.review || record.speech || record.llm?.review].filter(Boolean).join(' · '));
+    verification.append(row);
+  }
+  if (!verification.children.length) verification.append(createText('p', 'agent-verification-record', '기록 없음'));
+
+  const recent = $('agent-recent-activity');
+  recent.replaceChildren();
+  for (const event of recentEvents.slice(-5).reverse()) {
+    const row = createText('div', 'agent-recent-item', '');
+    row.append(createText('time', '', eventTime(event)));
+    row.append(createText('span', '', [(event.seq ? '#' + event.seq : ''), eventLabels[event.kind] || event.kind, eventSpeech(event)].filter(Boolean).join(' · ') || '기록 없음'));
+    recent.append(row);
+  }
+  if (!recentEvents.length) recent.append(createText('p', 'agent-verification-record', '기록 없음'));
+}
+
+function renderAgentRoute(canvas, currentEvent) {
+  const route = currentEvent && eventRoute(currentEvent);
+  if (!route || typeof canvas.getBoundingClientRect !== 'function' || typeof canvas.querySelectorAll !== 'function' || typeof document.createElementNS !== 'function') return;
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'agent-route-overlay');
+  svg.setAttribute('viewBox', '0 0 ' + bounds.width + ' ' + bounds.height);
+  svg.setAttribute('aria-hidden', 'true');
+  const nodes = [...canvas.querySelectorAll('.activity-agent')];
+  const toIds = Array.isArray(route.to) ? route.to : [route.to];
+  for (const toId of toIds) {
+    if (!route.from || !toId || route.from === toId) continue;
+    const fromCard = nodes.find(node => node.dataset.agentId === route.from);
+    const toCard = nodes.find(node => node.dataset.agentId === toId);
+    const fromCircle = fromCard?.querySelector('.agent-node-circle');
+    const toCircle = toCard?.querySelector('.agent-node-circle');
+    if (!fromCircle || !toCircle) continue;
+    const fromBounds = fromCircle.getBoundingClientRect();
+    const toBounds = toCircle.getBoundingClientRect();
+    const ax = fromBounds.left + fromBounds.width / 2 - bounds.left;
+    const ay = fromBounds.top + fromBounds.height / 2 - bounds.top;
+    const bx = toBounds.left + toBounds.width / 2 - bounds.left;
+    const by = toBounds.top + toBounds.height / 2 - bounds.top;
+    const distance = Math.hypot(bx - ax, by - ay) || 1;
+    const radius = Math.min(fromBounds.width, toBounds.width) * .38;
+    const unitX = (bx - ax) / distance;
+    const unitY = (by - ay) / distance;
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('class', 'agent-route-line');
+    line.setAttribute('x1', String(ax + unitX * radius));
+    line.setAttribute('y1', String(ay + unitY * radius));
+    line.setAttribute('x2', String(bx - unitX * radius));
+    line.setAttribute('y2', String(by - unitY * radius));
+    svg.append(line);
+    const point = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+    point.setAttribute('class', 'agent-route-point');
+    point.setAttribute('cx', String(bx - unitX * radius));
+    point.setAttribute('cy', String(by - unitY * radius));
+    point.setAttribute('r', '3');
+    svg.append(point);
+  }
+  if (svg.children.length) canvas.append(svg);
 }
 
 function renderActivity(run) {
@@ -926,6 +1087,7 @@ function renderActivity(run) {
   const canvas = $('agent-canvas');
   canvas.replaceChildren();
   const currentEvent = replayMode ? events.at(-1) : runEvents.at(-1);
+  const currentRoute = currentEvent && eventRoute(currentEvent);
   const structure = actualOrgStructure(run);
   if (!structure.managerId && !structure.departments.length) canvas.append(createText('p', 'event-empty', '서버 응답에 조직 데이터가 없습니다.'));
   else {
@@ -937,11 +1099,21 @@ function renderActivity(run) {
     if (!structure.departments.length) departmentGrid.append(createText('p', 'event-empty', '서버에 등록된 부서가 없습니다.'));
     for (const department of structure.departments) {
       const group = createText('section', 'org-department', '');
+      group.dataset.departmentKey = department.key;
+      group.dataset.leaderId = department.leader;
+      if (currentRoute && department.leader && (
+        currentRoute.from === structure.managerId && (Array.isArray(currentRoute.to) ? currentRoute.to : [currentRoute.to]).includes(department.leader) ||
+        currentRoute.to === structure.managerId && currentRoute.from === department.leader
+      )) group.classList.add('is-transfer');
       group.append(createText('h4', '', department.name));
       const people = createText('div', 'org-department-people', '');
       if (department.leader) appendActivityAgent(people, department.leader, department.name, true, false, events, run, currentEvent);
       if (department.leader && department.members.length) {
         const members = createText('div', 'org-member-list', '');
+        if (currentRoute && department.members.some(id =>
+          currentRoute.from === department.leader && (Array.isArray(currentRoute.to) ? currentRoute.to : [currentRoute.to]).includes(id) ||
+          (Array.isArray(currentRoute.to) ? currentRoute.to : [currentRoute.to]).includes(department.leader) && currentRoute.from === id
+        )) members.classList.add('is-transfer');
         for (const id of department.members) appendActivityAgent(members, id, department.name, false, false, events, run, currentEvent);
         people.append(members);
       } else {
@@ -953,9 +1125,11 @@ function renderActivity(run) {
     }
     canvas.append(departmentGrid);
   }
+  renderAgentRoute(canvas, currentEvent);
+  renderAgentDetails(run, events);
 
   const transfer = $('activity-transfer');
-  const route = currentEvent && eventRoute(currentEvent);
+  const route = currentRoute;
   transfer.replaceChildren();
   transfer.hidden = !route;
   if (route) {
@@ -985,13 +1159,23 @@ function renderActivity(run) {
 
   const history = $('activity-history');
   history.replaceChildren();
-  const shownHistory = events.map((event, index) => ({event, index})).filter(({event}) => activityFilter === 'all' || eventCategory(event) === activityFilter);
-  if (!shownHistory.length) history.append(createText('p', 'event-empty', events.length ? '선택한 유형의 이벤트가 없습니다.' : '저장된 실행 이벤트가 없습니다.'));
+  const shownHistory = events.map((event, index) => ({event, index})).filter(({event}) =>
+    (activityFilter === 'all' || eventCategory(event) === activityFilter) && (!selectedAgentId || eventAgentIds(event).includes(selectedAgentId)));
+  $('activity-log-scope').textContent = selectedAgentId ? (agentNames[selectedAgentId] || selectedAgentId) + ' 관련' : '전체 에이전트';
+  $('activity-log-scope').className = selectedAgentId ? 'activity-log-scope-agent' : '';
+  if (!shownHistory.length) history.append(createText('p', 'event-empty', events.length ? '선택한 에이전트 및 유형의 이벤트가 없습니다.' : '저장된 실행 이벤트가 없습니다.'));
   for (const {event, index} of shownHistory) {
     const category = eventCategory(event);
     const isGuard = category === 'verification' && /guard/.test(String(event.kind || '').toLowerCase());
     const isCurrent = replayMode ? index === replayIndex : index === runEvents.length - 1;
     const item = createText('article', 'activity-history-item' + (isCurrent ? ' is-current' : '') + (isGuard ? ' is-guard' : '') + (category === 'approval' ? ' is-approval' : ''), '');
+    item.setAttribute('role', 'button');
+    item.setAttribute('tabindex', '0');
+    item.setAttribute('aria-label', '이벤트 위치로 이동 · ' + (eventLabels[event.kind] || event.kind));
+    item.addEventListener('click', () => setReplayEvent(index));
+    item.addEventListener('keydown', keyEvent => {
+      if (keyEvent.key === 'Enter' || keyEvent.key === ' ') { keyEvent.preventDefault(); setReplayEvent(index); }
+    });
     const ordinal = event.seq || index + 1;
     item.append(createText('time', 'activity-history-time', eventTime(event)));
     item.append(createText('strong', '', '#' + String(ordinal).padStart(2, '0') + ' · ' + (eventLabels[event.kind] || event.kind || '실행 이벤트')));
@@ -1167,6 +1351,7 @@ function startReplay(index = 0) {
   lastTransferSeq = null;
   replayMode = true;
   replayIndex = Math.max(0, Math.min(index, runEvents.length - 1));
+  selectedAgentId = eventAgentIds(runEvents[replayIndex])[0] || '';
   replayPlaying = true;
   renderActivity(currentRun);
   replayTimer = setTimeout(advanceReplay, replayIntervalMs);
@@ -1180,6 +1365,7 @@ function advanceReplay() {
     return;
   }
   replayIndex += 1;
+  selectedAgentId = eventAgentIds(runEvents[replayIndex])[0] || '';
   renderActivity(currentRun);
   replayTimer = setTimeout(advanceReplay, replayIntervalMs);
 }
@@ -1567,6 +1753,10 @@ document.querySelectorAll('[data-event-filter]').forEach(button => button.addEve
   activityFilter = button.dataset.eventFilter || 'all';
   if (currentRun) renderActivity(currentRun);
 }));
+$('clear-agent-selection').addEventListener('click', () => selectActivityAgent(''));
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('resize', () => {
+  if (currentRun) renderActivity(currentRun);
+});
 $('playback-speed').addEventListener('change', () => {
   replayIntervalMs = Math.max(250, Number($('playback-speed').value) || 1000);
   if (replayPlaying) {
@@ -1591,6 +1781,10 @@ function setRunError(message = '') {
 
 async function showRun(runId) {
   if (!runId) return;
+  if (activeRunId !== runId) {
+    selectedAgentId = '';
+    activityFilter = 'all';
+  }
   activeRunId = runId;
   planDecisionUncertain = false;
   runEvents = [];

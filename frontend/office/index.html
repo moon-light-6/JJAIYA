@@ -600,7 +600,7 @@
     /* 실제 조직 데이터를 원형 노드와 관계선으로 표시한다. */
     #app-shell.is-running .execution-workspace { grid-template-columns: minmax(0, 2fr) minmax(320px, 1fr); gap: 18px; }
     #app-shell.is-running .activity-room { overflow: hidden; }
-    #app-shell.is-running .org-tree { display: grid; width: 100%; justify-items: stretch; gap: 0; }
+    #app-shell.is-running .org-tree { position: relative; display: grid; width: 100%; justify-items: stretch; gap: 0; }
     #app-shell.is-running .org-manager-wrap { width: 100%; }
     #app-shell.is-running .org-manager-wrap::after { width: 1px; height: 26px; background: rgba(242,203,46,.55); }
     #app-shell.is-running .org-department-grid { grid-template-columns: repeat(var(--department-count, 1), minmax(0, 1fr)); gap: 8px; }
@@ -638,6 +638,40 @@
     #app-shell.is-running .activity-agent.is-completed .agent-node-circle::after { position: absolute; right: -2px; bottom: 0; display: grid; width: 19px; height: 19px; place-items: center; border: 2px solid #202020; border-radius: 50%; color: #171717; background: #a8d9ac; content: "✓"; font-size: 11px; font-weight: 800; }
     #app-shell.is-running .activity-agent.is-verifying .agent-node-circle { border: 2px solid #f2cb2e; box-shadow: 0 0 20px rgba(242,203,46,.15); }
     #app-shell.is-running .activity-agent.is-active:not(.is-human) .agent-node-circle { animation: agent-node-pulse 1.8s ease-in-out infinite; }
+    #app-shell.is-running .activity-agent { cursor: pointer; }
+    #app-shell.is-running .activity-agent:focus-visible .agent-node-circle { outline: 2px solid #fff; outline-offset: 3px; }
+    #app-shell.is-running .activity-agent.is-selected .agent-node-circle { border: 2px solid #fff1a8; box-shadow: 0 0 0 4px rgba(242,203,46,.16), 0 0 25px rgba(242,203,46,.22); }
+    #app-shell.is-running .org-department.is-transfer::before,
+    #app-shell.is-running .org-member-list.is-transfer::before { width: 2px; background: #f2cb2e; box-shadow: 0 0 9px rgba(242,203,46,.65); }
+    #app-shell.is-running .agent-route-overlay { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+    #app-shell.is-running .agent-route-line { fill: none; stroke: #f2cb2e; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 6 5; filter: drop-shadow(0 0 4px rgba(242,203,46,.55)); animation: agent-route-flow 1s linear infinite; }
+    #app-shell.is-running .agent-route-point { fill: #f2cb2e; stroke: #202020; stroke-width: 2; }
+    #app-shell.is-running .agent-detail-panel { display: grid; gap: 10px; padding: 14px; border: 1px solid rgba(242,203,46,.25); border-radius: 12px; background: linear-gradient(145deg, rgba(48,48,46,.72), rgba(22,22,22,.82)); }
+    #app-shell.is-running .agent-detail-panel[hidden] { display: none; }
+    #app-shell.is-running .agent-detail-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    #app-shell.is-running .agent-detail-heading .eyebrow { margin: 0 0 3px; color: #a7a59d; font-size: 8px; }
+    #app-shell.is-running .agent-detail-heading h4 { margin: 0; color: #f2cb2e; font-size: 13px; }
+    #app-shell.is-running .agent-detail-heading #agent-detail-role { margin: 3px 0 0; color: #aaa9a2; font-size: 9px; }
+    #app-shell.is-running .agent-detail-actions { display: flex; align-items: center; gap: 7px; }
+    #app-shell.is-running .agent-detail-actions .plan-button { min-height: 28px; padding: 0 9px; font-size: 9px; }
+    #app-shell.is-running .agent-detail-status { padding: 5px 8px; border: 1px solid rgba(255,255,255,.12); border-radius: 20px; color: #d2d0c8; font-size: 9px; }
+    #app-shell.is-running .agent-detail-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+    #app-shell.is-running .agent-detail-meta span { padding: 4px 7px; border: 1px solid rgba(255,255,255,.09); border-radius: 6px; color: #b8b6ae; font-size: 8px; }
+    #app-shell.is-running .agent-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; }
+    #app-shell.is-running .agent-detail-grid article { min-width: 0; padding: 8px; border: 1px solid rgba(255,255,255,.08); border-radius: 8px; background: rgba(0,0,0,.17); }
+    #app-shell.is-running .agent-detail-grid h5, #app-shell.is-running .agent-recent-activity-wrap h5 { margin: 0 0 4px; color: #d9c66c; font-size: 9px; }
+    #app-shell.is-running .agent-detail-grid p { margin: 0; color: #d0cec7; font-size: 9px; line-height: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-shell.is-running #agent-detail-verification { display: grid; gap: 4px; }
+    #app-shell.is-running .agent-verification-record { color: #c6c4bc; font-size: 8px; line-height: 13px; }
+    #app-shell.is-running .agent-verification-record.is-error { color: #ff978d; }
+    #app-shell.is-running .agent-verification-record.is-passed { color: #a9ddb8; }
+    #app-shell.is-running .agent-recent-activity-wrap { display: grid; gap: 5px; }
+    #app-shell.is-running .agent-recent-activity { display: grid; gap: 4px; max-height: 120px; overflow: auto; }
+    #app-shell.is-running .agent-recent-item { display: grid; grid-template-columns: 58px minmax(0,1fr); gap: 7px; padding: 5px 7px; border-left: 1px solid rgba(242,203,46,.4); color: #bdbbb3; background: rgba(255,255,255,.025); font-size: 8px; line-height: 12px; }
+    #app-shell.is-running .agent-recent-item time { color: #8f8d85; }
+    #app-shell.is-running .activity-log-scope-agent { color: #f2cb2e; }
+    #app-shell.is-running .activity-history-item[role="button"] { cursor: pointer; }
+    #app-shell.is-running .activity-history-item[role="button"]:focus-visible { outline: 1px solid #f2cb2e; outline-offset: 1px; }
     #app-shell.is-running .activity-guard-summary { display: grid; grid-template-columns: 42px minmax(0,1fr); justify-items: start; gap: 5px 10px; margin-top: 8px; padding: 11px; border-color: rgba(242,203,46,.28); background: rgba(242,203,46,.055); }
     #app-shell.is-running .guard-node-circle { display: grid; grid-row: span 3; width: 40px; height: 40px; place-items: center; border: 1px solid rgba(242,203,46,.55); border-radius: 50%; color: #f2cb2e; font-size: 17px; }
     #app-shell.is-running .activity-guard-summary strong { align-self: end; color: #e9d77b; font-size: 10px; }
@@ -671,6 +705,7 @@
     #app-shell.is-running .playback-position { min-width: 65px; margin-left: 0; color: #c8c6be; }
     #app-shell.is-running .run-duration { padding: 6px 8px; border: 1px solid rgba(255,255,255,.1); border-radius: 7px; color: #aaa9a2; font-size: 9px; }
     @keyframes agent-node-pulse { 50% { box-shadow: 0 0 0 5px rgba(242,203,46,.06), 0 0 27px rgba(242,203,46,.22); } }
+    @keyframes agent-route-flow { to { stroke-dashoffset: -22; } }
     @media (max-width: 1100px) {
       #app-shell.is-running .execution-workspace { grid-template-columns: minmax(0, 1fr); }
       #app-shell.is-running .activity-history { max-height: 350px; }
@@ -684,6 +719,7 @@
       #app-shell.is-running .event-timeline .playback-controls { justify-content: flex-start; }
       #app-shell.is-running .event-timeline .playback-label { min-width: 0; }
       #app-shell.is-running .run-duration { display: none; }
+      #app-shell.is-running .agent-detail-grid { grid-template-columns: minmax(0,1fr); }
     }
     @media (max-width: 440px) {
       #app-shell.is-running .org-department-grid { grid-template-columns: minmax(0,1fr); }
@@ -818,11 +854,22 @@
           <div class="execution-workspace">
             <section class="research-panel" aria-label="현재 단계와 에이전트 조직">
               <div class="research-panel-heading"><p class="eyebrow">현재 진행</p><h3 id="current-stage-title">실행 데이터를 불러오는 중</h3><p id="activity-caption">저장된 실제 이벤트를 기준으로 표시합니다.</p></div>
-              <section class="activity-room" aria-labelledby="agent-room-title"><div class="activity-room-heading"><h3 id="agent-room-title">에이전트 조직</h3></div><div class="org-tree" id="agent-canvas" aria-live="polite"><p class="event-empty">조직 데이터를 불러오는 중입니다.</p></div><div class="activity-transfer" id="activity-transfer" hidden aria-live="polite"></div><div class="activity-guard-summary" id="activity-guard-summary"></div></section>
+              <section class="activity-room" aria-labelledby="agent-room-title"><div class="activity-room-heading"><h3 id="agent-room-title">에이전트 조직</h3><p>노드를 선택하면 실제 업무 기록을 확인할 수 있습니다.</p></div><div class="org-tree" id="agent-canvas" aria-live="polite"><p class="event-empty">조직 데이터를 불러오는 중입니다.</p></div><div class="activity-transfer" id="activity-transfer" hidden aria-live="polite"></div><div class="activity-guard-summary" id="activity-guard-summary"></div></section>
+              <section class="agent-detail-panel" id="agent-detail-panel" aria-labelledby="agent-detail-title" hidden>
+                <div class="agent-detail-heading"><div><p class="eyebrow">AGENT DETAILS</p><h4 id="agent-detail-title">에이전트를 선택하세요</h4><p id="agent-detail-role"></p></div><div class="agent-detail-actions"><span class="agent-detail-status" id="agent-detail-status"></span><button class="plan-button" id="clear-agent-selection" type="button">선택 해제</button></div></div>
+                <div class="agent-detail-meta"><span id="agent-detail-id"></span><span id="agent-detail-department"></span></div>
+                <div class="agent-detail-grid">
+                  <article><h5>담당 업무</h5><p id="agent-detail-task"></p></article>
+                  <article><h5>최근 업무 지시</h5><p id="agent-detail-instruction"></p></article>
+                  <article><h5>최근 발언 및 보고</h5><p id="agent-detail-report"></p></article>
+                  <article><h5>관련 검증 기록</h5><div id="agent-detail-verification"></div></article>
+                </div>
+                <div class="agent-recent-activity-wrap"><h5>최근 활동</h5><div class="agent-recent-activity" id="agent-recent-activity"></div></div>
+              </section>
               <section class="activity-feed-panel" aria-labelledby="activity-feed-title"><h4 id="activity-feed-title">현재 단계 상세</h4><div class="stage-detail-list" id="activity-feed"><p class="event-empty">저장된 현재 단계 이벤트가 없습니다.</p></div></section>
             </section>
             <aside class="execution-history" aria-label="실행 내역 및 검증 지점">
-              <div class="execution-history-heading"><h3>실행 로그</h3><p>저장된 시간순 이벤트</p></div>
+              <div class="execution-history-heading"><h3>실행 로그</h3><p>저장된 시간순 이벤트 · <span id="activity-log-scope">전체 에이전트</span></p></div>
               <nav class="activity-log-filters" aria-label="실행 로그 필터">
                 <button class="activity-log-filter" type="button" data-event-filter="all" aria-pressed="true">전체</button>
                 <button class="activity-log-filter" type="button" data-event-filter="task" aria-pressed="false">업무 지시</button>
@@ -896,6 +943,6 @@
       </section>
     </main>
   </div>
-  <script src="/office.js?v=20261212-agent-orbit"></script>
+  <script src="/office.js?v=20261212-agent-detail"></script>
 </body>
 </html>
