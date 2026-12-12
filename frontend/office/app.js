@@ -11,6 +11,10 @@ let activeRunId = '';
 let runEvents = [];
 let eventCursor = 0;
 let pollTimer = null;
+let currentRun = null;
+let planActionBusy = false;
+let planDecisionUncertain = false;
+const planDecisionIds = new Map();
 
 // Office 화면은 서버에서 단일 HTML·JS 경로로 제공되므로 Figma 원본 SVG를 데이터 URL로 연결한다.
 const icons = {
@@ -435,6 +439,7 @@ function renderEvents() {
 }
 
 function renderRun(run) {
+  currentRun = run;
   const target = run.request?.targets?.[0] || {};
   $('run-company').textContent = target.company || '기업 정보 없음';
   $('run-target').textContent = [target.fiscal_year && target.fiscal_year + '년', target.scope === 'separate' ? '별도 재무제표' : target.scope === 'consolidated' ? '연결 재무제표' : '', target.rcept_no && '접수번호 ' + target.rcept_no].filter(Boolean).join(' · ');
@@ -445,8 +450,213 @@ function renderRun(run) {
   $('run-mode-note').textContent = mock ? '모의 실행입니다. 에이전트 발화와 보고는 MockBackend가 만든 데이터이며 실제 외부 자료 조사나 모델 응답이 아닙니다.' : '';
   renderAgentStructure(run);
   renderEvents();
+  renderPlanReview(run, target);
   $('topbar-title').textContent = compactRequest(run.request?.request || '실행 진행');
 }
+
+function appendPlanList(list, values, className = 'plan-chip') {
+  list.replaceChildren();
+  for (const value of values || []) {
+    const item = document.createElement('li');
+    item.className = className;
+    item.textContent = String(value);
+    list.append(item);
+  }
+}
+
+function renderPlanReview(run, target) {
+  const isAwaiting = run.status === 'awaiting_plan_approval';
+  const isApprovedReady = run.status === 'ready';
+  const visible = isAwaiting || isApprovedReady;
+  $('plan-review').hidden = !visible;
+  $('run-layout').hidden = visible;
+  $('plan-review-state').textContent = isAwaiting ? '계획 승인 대기' : '승인 완료 · 실행 재개 대기';
+  $('plan-decision-actions').hidden = !isAwaiting;
+  $('plan-resume-actions').hidden = !isApprovedReady;
+  $('plan-recheck-actions').hidden = !planDecisionUncertain;
+  $('approve-plan').disabled = planActionBusy;
+  $('reject-plan').disabled = planActionBusy;
+  $('resume-run').disabled = planActionBusy;
+  if (!visible) return;
+
+  const key = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
+  const plan = run.plans?.[key] || null;
+  const isMock = run.request?.mode === 'mock';
+  $('plan-review-title').textContent = isMock ? '리더 계획 검토 · 모의 실행' : '리더 계획 검토';
+  $('plan-unavailable').hidden = Boolean(plan);
+  $('plan-objective').textContent = plan?.objective || '';
+  const focus = [...(plan?.years || []).map(year => '분석 연도 ' + year), ...(plan?.scope ? [plan.scope === 'consolidated' ? '연결 기준' : '별도 기준'] : []), ...(plan?.focus || [])];
+  $('plan-focus-section').hidden = focus.length === 0;
+  appendPlanList($('plan-focus'), focus);
+
+  const topics = $('plan-topics');
+  topics.replaceChildren();
+  for (const topic of plan?.subtopics || []) {
+    const card = createText('article', 'plan-topic', '');
+    card.append(createText('strong', '', [topic.title, topic.id && '(' + topic.id + ')'].filter(Boolean).join(' ')));
+    for (const question of topic.questions || []) card.append(createText('p', '', '• ' + question));
+    for (const metric of [...(topic.metrics || []), ...(topic.db_items || []), ...(topic.db_ratios || []), ...(topic.account_items || [])]) {
+      card.append(createText('p', '', '목표 지표 · ' + metric));
+    }
+    topics.append(card);
+  }
+
+  const departments = $('plan-departments');
+  departments.replaceChildren();
+  const departmentData = run.organization?.departments || {};
+  for (const [keyName, department] of Object.entries(departmentData)) {
+    const card = createText('article', 'plan-department', '');
+    const lead = department.leader ? (agentNames[department.leader] || department.leader) : '';
+    const members = (department.members || []).map(id => agentNames[id] || id);
+    card.append(createText('strong', '', department.name || keyName));
+    card.append(createText('p', '', ['책임자 · ' + lead, members.length ? '구성원 · ' + members.join(', ') : ''].filter(Boolean).join(' / ')));
+    for (const id of [department.leader, ...(department.members || [])].filter(Boolean)) {
+      card.append(createText('p', '', (agentNames[id] || id) + ' · ' + (agentRoles[id] || '조직 역할 정보 없음')));
+    }
+    departments.append(card);
+  }
+  if (!departments.children.length) departments.append(createText('p', 'event-empty', '저장된 조직 배정 정보가 없습니다.'));
+
+  const notes = [...(plan?.notes || [])];
+  $('plan-notes-section').hidden = notes.length === 0;
+  appendPlanList($('plan-notes'), notes);
+  const canApprove = isAwaiting && Boolean(plan) && !planActionBusy && !planDecisionUncertain;
+  $('approve-plan').disabled = !canApprove;
+  $('reject-plan').disabled = !isAwaiting || planActionBusy;
+  $('plan-feedback').classList.remove('is-success');
+}
+
+function setPlanFeedback(message, isSuccess = false) {
+  const feedback = $('plan-feedback');
+  feedback.textContent = message;
+  feedback.classList.toggle('is-success', isSuccess);
+}
+
+function planDecisionId(run, approve) {
+  const key = [run.run_id, run.revision || 1, approve ? 'approve' : 'reject'].join(':');
+  if (!planDecisionIds.has(key)) planDecisionIds.set(key, key + ':' + Date.now().toString(36));
+  return planDecisionIds.get(key);
+}
+
+async function loadRunSnapshot(runId) {
+  const response = await fetch('/api/office/runs/' + encodeURIComponent(runId), {headers: {Accept: 'application/json'}});
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(apiErrorMessage(data, '실행 상태를 확인하지 못했습니다.'));
+  planDecisionUncertain = false;
+  return data;
+}
+
+async function recheckPlanStatus() {
+  if (!currentRun || planActionBusy) return;
+  planActionBusy = true;
+  renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+  setPlanFeedback('서버의 최신 승인 상태를 확인 중…');
+  try {
+    const snapshot = await loadRunSnapshot(currentRun.run_id);
+    renderRun(snapshot);
+    setPlanFeedback(snapshot.status === 'ready'
+      ? '계획 승인이 저장되어 있습니다. 승인 요청은 다시 보내지 않습니다.'
+      : snapshot.status === 'awaiting_plan_approval'
+        ? '아직 승인 대기 상태입니다. 계획을 확인한 뒤 다시 결정할 수 있습니다.'
+        : '최신 실행 상태를 불러왔습니다.', true);
+  } catch (error) {
+    planDecisionUncertain = true;
+    setPlanFeedback(error.message || '승인 상태를 확인하지 못했습니다.');
+  } finally {
+    planActionBusy = false;
+    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+  }
+}
+
+async function resumeApprovedPlan() {
+  if (!currentRun || currentRun.status !== 'ready' || planActionBusy) return;
+  planActionBusy = true;
+  renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+  setPlanFeedback('승인은 저장되어 있습니다. 승인 요청을 다시 보내지 않고 실행 재개를 요청합니다.', true);
+  try {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(currentRun.run_id) + '/advance', {
+      method: 'POST', headers: {Accept: 'application/json'}
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.accepted !== true) throw new Error(apiErrorMessage(result, '실행 재개를 요청하지 못했습니다.'));
+    setPlanFeedback('실행 재개가 접수되었습니다. 실제 이벤트를 확인하고 있습니다.', true);
+    await refreshRun(currentRun.run_id);
+  } catch (error) {
+    try {
+      const snapshot = await loadRunSnapshot(currentRun.run_id);
+      if (activeRunId === snapshot.run_id) renderRun(snapshot);
+    } catch {}
+    setPlanFeedback((error.message || '실행 재개 요청에 실패했습니다.') + ' 승인 상태는 유지됩니다. 실행 재개만 다시 시도할 수 있습니다.');
+  } finally {
+    planActionBusy = false;
+    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+  }
+}
+
+async function submitPlanDecision(approve) {
+  if (!currentRun || planActionBusy) return;
+  if (currentRun.status === 'ready') {
+    await resumeApprovedPlan();
+    return;
+  }
+  if (currentRun.status !== 'awaiting_plan_approval') return;
+  const target = currentRun.request?.targets?.[0] || {};
+  const key = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
+  if (!currentRun.plans?.[key]) {
+    setPlanFeedback('승인할 계획 데이터가 서버 응답에 없습니다. 계획을 확인할 수 없어 요청을 보내지 않았습니다.');
+    return;
+  }
+  const comment = $('plan-reject-reason').value.trim();
+  if (!approve && !comment) {
+    setPlanFeedback('반려 사유를 입력해 주세요.');
+    $('plan-reject-reason').focus();
+    return;
+  }
+
+  const runId = currentRun.run_id;
+  planActionBusy = true;
+  renderPlanReview(currentRun, target);
+  setPlanFeedback(approve ? '계획 승인 요청 중…' : '보완 사유와 함께 반려 요청 중…');
+  try {
+    const response = await fetch('/api/office/runs/' + encodeURIComponent(runId) + '/decisions/plan', {
+      method: 'POST', headers: {'Content-Type': 'application/json', Accept: 'application/json'},
+      body: JSON.stringify({decision_id: planDecisionId(currentRun, approve), actor: 'A', approve, comment, acknowledge_partial: false})
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(apiErrorMessage(result, approve ? '계획 승인에 실패했습니다.' : '계획 반려에 실패했습니다.'));
+    const snapshot = result.status ? result : await loadRunSnapshot(runId);
+    if (activeRunId === runId) renderRun(snapshot);
+    if (approve) {
+      if (snapshot.status !== 'ready') throw new Error('승인 API 응답에서 승인 상태를 확인하지 못했습니다. 현재 상태를 조회한 뒤 실행 재개를 시도하세요.');
+      setPlanFeedback('계획이 승인되었습니다. 실행을 재개합니다.', true);
+      planActionBusy = false;
+      await resumeApprovedPlan();
+      return;
+    }
+    setRunError('계획 반려가 저장되었습니다. 실행 상태가 ' + (runStatusLabels[snapshot.status] || snapshot.status) + '로 변경되었습니다.');
+  } catch (error) {
+    if (approve) {
+      try {
+        const snapshot = await loadRunSnapshot(runId);
+        if (activeRunId === runId) renderRun(snapshot);
+        if (snapshot.status === 'ready') {
+          setPlanFeedback('승인 상태를 서버에서 확인했습니다. 승인 요청은 다시 보내지 않고 실행 재개만 할 수 있습니다.', true);
+        } else setPlanFeedback(error.message || '계획 승인에 실패했습니다.');
+      } catch {
+        planDecisionUncertain = true;
+        setPlanFeedback((error.message || '계획 승인에 실패했습니다.') + ' 서버 상태를 확인할 수 없습니다. 아래에서 상태를 다시 확인해 주세요.');
+      }
+    } else setPlanFeedback(error.message || '계획 반려에 실패했습니다.');
+  } finally {
+    planActionBusy = false;
+    if (currentRun) renderPlanReview(currentRun, currentRun.request?.targets?.[0] || {});
+  }
+}
+
+$('approve-plan').addEventListener('click', () => submitPlanDecision(true));
+$('reject-plan').addEventListener('click', () => submitPlanDecision(false));
+$('resume-run').addEventListener('click', resumeApprovedPlan);
+$('recheck-plan-status').addEventListener('click', recheckPlanStatus);
 
 function setRunError(message = '') {
   $('run-error').textContent = message;
@@ -456,6 +666,7 @@ function setRunError(message = '') {
 async function showRun(runId) {
   if (!runId) return;
   activeRunId = runId;
+  planDecisionUncertain = false;
   runEvents = [];
   eventCursor = 0;
   if (pollTimer) clearTimeout(pollTimer);

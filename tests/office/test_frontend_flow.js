@@ -35,6 +35,7 @@ class Element {
 }
 
 function loadOfficeApp(options = {}) {
+  const config = options;
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, new Element(id));
@@ -55,6 +56,12 @@ function loadOfficeApp(options = {}) {
     {seq: 2, created_at: '2026-01-02T03:04:06Z', kind: 'meeting', stage: 'planning', record_type: 'system_agenda', detail: '요청 범위 검토'},
     {seq: 3, created_at: '2026-01-02T03:04:07Z', kind: 'approval_requested', stage: 'plan'}
   ];
+  const makePlan = target => ({
+    company: target.company, corp_code: target.corp_code, years: [target.fiscal_year], scope: target.scope,
+    objective: '영업이익과 현금흐름 원인을 확인합니다.',
+    subtopics: [{id: 'profitability', title: '수익성 분석', questions: ['영업이익 변동 원인은 무엇인가?'], metrics: ['영업이익'], db_items: [], db_ratios: [], account_items: []}],
+    focus: ['연결 재무제표 기준'], notes: ['원문 주석을 함께 확인']
+  });
   const document = {
     getElementById: element,
     createElement: tag => new Element(tag),
@@ -69,10 +76,13 @@ function loadOfficeApp(options = {}) {
   };
   const fetch = async (url, options = {}) => {
     calls.push({url, options});
-    if (options.method === 'POST') {
+    if (options.method === 'POST' && url === '/api/office/runs') {
       const payload = JSON.parse(options.body);
+      const target = payload.targets[0];
+      const key = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
       createdRun = {
         run_id: 'mock-run-id', request: payload, status: 'awaiting_plan_approval',
+        revision: 1, plans: {[key]: makePlan(target)}, decisions: {},
         organization: {departments: {
           planning: {leader: 'B', members: [], name: '계획 수립'},
           research: {leader: 'C', members: ['D'], name: '재무·문서 조사'},
@@ -82,14 +92,27 @@ function loadOfficeApp(options = {}) {
       };
       return {ok: true, status: 201, json: async () => createdRun};
     }
-    if (url.endsWith('/events?after=0')) return {ok: true, status: 200, json: async () => events};
+    if (options.method === 'POST' && url.endsWith('/decisions/plan')) {
+      const payload = JSON.parse(options.body);
+      if (config.decisionFailure) return {ok: false, status: 409, json: async () => ({detail: 'decision failed'})};
+      createdRun.status = payload.approve ? 'ready' : 'planning';
+      createdRun.decisions[payload.decision_id] = {stage: 'plan', ...payload};
+      return {ok: true, status: 200, json: async () => createdRun};
+    }
+    if (options.method === 'POST' && url.endsWith('/advance')) {
+      if (config.advanceFailure) return {ok: false, status: 409, json: async () => ({detail: 'advance failed'})};
+      createdRun.status = 'researching';
+      events.push({seq: 4, created_at: '2026-01-02T03:04:08Z', kind: 'task_started', work: '자료 조사'});
+      return {ok: true, status: 202, json: async () => ({run_id: createdRun.run_id, accepted: true})};
+    }
+    if (url.includes('/events?after=')) return {ok: true, status: 200, json: async () => events.filter(event => event.seq > Number(new URLSearchParams(url.split('?')[1]).get('after') || 0))};
     if (createdRun && url === '/api/office/runs/' + createdRun.run_id) return {ok: true, status: 200, json: async () => createdRun};
     return {ok: true, status: 200, json: async () => []};
   };
   const context = {document, fetch, URLSearchParams, window: {scrollTo() {}, location: {search: options.search || '', pathname: '/'}, history: {replaceState() {}}}, console,
     setTimeout(fn, delay) { timers.push({fn, delay}); return timers.length; }, clearTimeout() {}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../frontend/office/app.js'), 'utf8'), context);
-  return {element, years, scopes, quickCards, calls, timers};
+  return {element, years, scopes, quickCards, calls, timers, getRun: () => createdRun};
 }
 
 test('chat request is preserved, invalid conditions do not POST, and valid mock payload follows the API contract', async () => {
@@ -216,4 +239,97 @@ test('choosing another quick request clears the Seojin preset and new chat clear
   assert.equal(element('corp-code').value, '');
   assert.equal(element('fiscal-year').value, '');
   assert.equal(element('rcept-no').value, '');
+});
+
+function approvalRun(status = 'awaiting_plan_approval') {
+  const target = {company: '테스트 기업', corp_code: '12345678', fiscal_year: 2025, scope: 'consolidated', rcept_no: '20260101000001'};
+  const key = [target.corp_code, target.fiscal_year, target.scope, target.rcept_no].join('_');
+  return {
+    run_id: 'approval-run-id', status, revision: 1,
+    request: {request: '계획 확인', mode: 'mock', targets: [target]},
+    plans: {[key]: {objective: '실제 계획 목적', years: [2025], scope: 'consolidated', focus: ['영업이익'], notes: ['공시 주석 확인'], subtopics: [{id: 'profitability', title: '수익성', questions: ['변동 원인은?'], metrics: ['영업이익']}]}},
+    organization: {departments: {planning: {leader: 'B', members: [], name: '계획 수립'}}},
+    agent_states: {}, decisions: {}
+  };
+}
+
+test('plan approval screen renders stored brief and organization assignments from the run', async () => {
+  const {element} = loadOfficeApp({run: approvalRun(), search: '?run_id=approval-run-id'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('plan-review').hidden, false);
+  assert.equal(element('run-layout').hidden, true);
+  assert.equal(element('plan-objective').textContent, '실제 계획 목적');
+  assert.equal(element('plan-topics').children.length, 1);
+  assert.match(element('plan-topics').children[0].children[1].textContent, /변동 원인은\?/);
+  assert.match(element('plan-departments').children[0].children[0].textContent, /계획 수립/);
+  assert.equal(element('approve-plan').disabled, false);
+});
+
+test('approval posts plan decision before advance and resumes the existing progress view', async () => {
+  const {element, calls, getRun} = loadOfficeApp({run: approvalRun(), search: '?run_id=approval-run-id'});
+  await new Promise(resolve => setImmediate(resolve));
+  await element('approve-plan').listeners.click();
+  const decisionIndex = calls.findIndex(call => call.url.endsWith('/decisions/plan'));
+  const advanceIndex = calls.findIndex(call => call.url.endsWith('/advance'));
+  assert.ok(decisionIndex >= 0);
+  assert.ok(advanceIndex > decisionIndex);
+  const decision = JSON.parse(calls[decisionIndex].options.body);
+  assert.equal(decision.actor, 'A');
+  assert.equal(decision.approve, true);
+  assert.equal(getRun().status, 'researching');
+  assert.equal(element('plan-review').hidden, true);
+  assert.equal(element('run-layout').hidden, false);
+  assert.equal(element('event-list').children.length, 4);
+});
+
+test('approval failure does not call advance', async () => {
+  const {element, calls} = loadOfficeApp({run: approvalRun(), search: '?run_id=approval-run-id', decisionFailure: true});
+  await new Promise(resolve => setImmediate(resolve));
+  await element('approve-plan').listeners.click();
+  assert.equal(calls.filter(call => call.url.endsWith('/decisions/plan')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/advance')).length, 0);
+  assert.equal(element('plan-review').hidden, false);
+});
+
+test('rapid duplicate approval clicks are serialized into one decision request', async () => {
+  const {element, calls} = loadOfficeApp({run: approvalRun(), search: '?run_id=approval-run-id'});
+  await new Promise(resolve => setImmediate(resolve));
+  await Promise.all([element('approve-plan').listeners.click(), element('approve-plan').listeners.click()]);
+  assert.equal(calls.filter(call => call.url.endsWith('/decisions/plan')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/advance')).length, 1);
+});
+
+test('advance failure keeps approved status and retry only calls advance', async () => {
+  const config = {run: approvalRun(), search: '?run_id=approval-run-id', advanceFailure: true};
+  const {element, calls, getRun} = loadOfficeApp(config);
+  await new Promise(resolve => setImmediate(resolve));
+  await element('approve-plan').listeners.click();
+  assert.equal(getRun().status, 'ready');
+  assert.match(element('plan-feedback').textContent, /승인 상태는 유지됩니다/);
+  config.advanceFailure = false;
+  await element('resume-run').listeners.click();
+  assert.equal(calls.filter(call => call.url.endsWith('/decisions/plan')).length, 1);
+  assert.equal(calls.filter(call => call.url.endsWith('/advance')).length, 2);
+  assert.equal(getRun().status, 'researching');
+});
+
+test('already approved run is restored without resending decision and offers resume', async () => {
+  const {element, calls} = loadOfficeApp({run: approvalRun('ready'), search: '?run_id=approval-run-id'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('plan-resume-actions').hidden, false);
+  assert.equal(calls.filter(call => call.url.endsWith('/decisions/plan')).length, 0);
+});
+
+test('plan rejection requires a reason and uses the supported decisions endpoint', async () => {
+  const {element, calls, getRun} = loadOfficeApp({run: approvalRun(), search: '?run_id=approval-run-id'});
+  await new Promise(resolve => setImmediate(resolve));
+  await element('reject-plan').listeners.click();
+  assert.equal(calls.filter(call => call.url.endsWith('/decisions/plan')).length, 0);
+  element('plan-reject-reason').value = '조사 범위를 보완해 주세요.';
+  await element('reject-plan').listeners.click();
+  const decisionCall = calls.find(call => call.url.endsWith('/decisions/plan'));
+  assert.equal(JSON.parse(decisionCall.options.body).approve, false);
+  assert.equal(JSON.parse(decisionCall.options.body).comment, '조사 범위를 보완해 주세요.');
+  assert.equal(getRun().status, 'planning');
+  assert.equal(calls.filter(call => call.url.endsWith('/advance')).length, 0);
 });

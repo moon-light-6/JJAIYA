@@ -149,6 +149,30 @@
     .event-empty, .run-error { margin: 0; color: var(--muted); font-size: 13px; line-height: 20px; }
     .run-error { color: #9a2f2f; }
     .run-id { margin: 6px 0 0; color: #9298a2; font-size: 11px; overflow-wrap: anywhere; }
+    .plan-review { margin-top: 20px; padding: 22px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+    .plan-review[hidden] { display: none; }
+    .plan-review-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+    .plan-review-heading h3 { margin: 0 0 5px; font-size: 19px; line-height: 27px; }
+    .plan-review-heading p { margin: 0; color: var(--muted); font-size: 13px; line-height: 20px; }
+    .plan-section { margin-top: 16px; padding: 17px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; }
+    .plan-section h4 { margin: 0 0 11px; color: var(--navy); font-size: 14px; }
+    .plan-objective { margin: 0; color: #28364d; font-size: 14px; line-height: 22px; white-space: pre-wrap; }
+    .plan-chip-list, .plan-question-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 0; padding: 0; list-style: none; }
+    .plan-chip { padding: 6px 9px; border: 1px solid #e2e7ee; border-radius: 7px; color: #42516c; background: #fff; font-size: 12px; line-height: 17px; }
+    .plan-topic-list, .plan-department-list { display: grid; gap: 9px; }
+    .plan-topic, .plan-department { padding: 12px; border: 1px solid #e2e7ee; border-radius: 8px; background: #fff; }
+    .plan-topic strong, .plan-department strong { display: block; margin-bottom: 6px; color: #28364d; font-size: 13px; }
+    .plan-topic p, .plan-department p { margin: 4px 0 0; color: #626b79; font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+    .plan-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; margin-top: 18px; }
+    .plan-reject-field { display: grid; gap: 6px; color: #566274; font-size: 12px; }
+    .plan-reject-field textarea { width: 100%; min-height: 68px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 13px; resize: vertical; }
+    .plan-button-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .plan-button { min-height: 40px; padding: 0 15px; border: 1px solid #d9e1ef; border-radius: 8px; color: var(--navy); background: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .plan-button-primary { border-color: var(--navy); color: #fff; background: var(--navy); }
+    .plan-button-danger { border-color: #ecdada; color: #9a2f2f; }
+    .plan-button:disabled { opacity: .55; cursor: wait; }
+    .plan-feedback { min-height: 20px; margin: 12px 0 0; color: #9a2f2f; font-size: 13px; line-height: 20px; }
+    .plan-feedback.is-success { color: #286246; }
     button:focus-visible, textarea:focus-visible { outline: 2px solid #6278a5; outline-offset: 2px; }
 
     @media (max-width: 900px) {
@@ -210,6 +234,10 @@
       .quick-card span { margin-top: 5px; }
       .progress-content { width: calc(100% - 32px); padding-top: 20px; }
       .run-heading h2 { font-size: 21px; line-height: 28px; }
+      .plan-review { padding: 15px; }
+      .plan-actions { grid-template-columns: 1fr; }
+      .plan-button-row { display: grid; grid-template-columns: 1fr 1fr; }
+      .plan-button { width: 100%; padding: 0 8px; }
       .progress-panel { padding: 15px; }
       .agent-grid { grid-template-columns: 1fr; }
       .agent-card.is-leader { grid-column: auto; }
@@ -320,7 +348,25 @@
         </div>
         <p class="run-mode-note" id="run-mode-note" hidden></p>
         <p class="run-error" id="run-error" role="alert" hidden></p>
-        <div class="run-layout">
+        <section class="plan-review" id="plan-review" aria-labelledby="plan-review-title" hidden>
+          <div class="plan-review-heading"><div><h3 id="plan-review-title">리더 계획 검토</h3><p>저장된 계획과 업무 배정을 확인한 뒤 승인해 주세요.</p></div><span class="run-badge" id="plan-review-state">계획 승인 대기</span></div>
+          <p class="event-empty" id="plan-unavailable" hidden>서버 응답에 검토할 계획 데이터가 없습니다.</p>
+          <section class="plan-section" aria-labelledby="plan-purpose-heading"><h4 id="plan-purpose-heading">분석 목적</h4><p class="plan-objective" id="plan-objective"></p></section>
+          <section class="plan-section" aria-labelledby="plan-focus-heading" id="plan-focus-section" hidden><h4 id="plan-focus-heading">분석 범위와 핵심 방향</h4><ul class="plan-chip-list" id="plan-focus"></ul></section>
+          <section class="plan-section" aria-labelledby="plan-topics-heading"><h4 id="plan-topics-heading">조사 항목과 업무별 목표</h4><div class="plan-topic-list" id="plan-topics"></div></section>
+          <section class="plan-section" aria-labelledby="plan-departments-heading"><h4 id="plan-departments-heading">실제 조직 및 담당 배정</h4><div class="plan-department-list" id="plan-departments"></div></section>
+          <section class="plan-section" aria-labelledby="plan-notes-heading" id="plan-notes-section" hidden><h4 id="plan-notes-heading">검토 및 범위 참고</h4><ul class="plan-chip-list" id="plan-notes"></ul></section>
+          <div class="plan-actions" id="plan-decision-actions">
+            <label class="plan-reject-field" for="plan-reject-reason">반려 시 보완 사유 (반려에 필요)
+              <textarea id="plan-reject-reason" maxlength="4000" placeholder="수정하거나 보완할 내용을 입력하세요."></textarea>
+            </label>
+            <div class="plan-button-row"><button class="plan-button plan-button-danger" id="reject-plan" type="button">사유와 함께 반려</button><button class="plan-button plan-button-primary" id="approve-plan" type="button">계획 승인</button></div>
+          </div>
+          <div class="plan-button-row" id="plan-resume-actions" hidden><button class="plan-button plan-button-primary" id="resume-run" type="button">승인된 계획으로 실행 재개</button></div>
+          <div class="plan-button-row" id="plan-recheck-actions" hidden><button class="plan-button" id="recheck-plan-status" type="button">서버에서 승인 상태 다시 확인</button></div>
+          <p class="plan-feedback" id="plan-feedback" role="status" aria-live="polite"></p>
+        </section>
+        <div class="run-layout" id="run-layout">
           <section class="progress-panel" aria-labelledby="agents-heading"><h3 id="agents-heading">에이전트 조직과 현재 상태</h3><div class="agent-grid" id="agent-grid"></div><div class="guard-row" id="guard-row"></div></section>
           <section class="progress-panel" aria-labelledby="events-heading"><h3 id="events-heading">실행 이벤트</h3><div class="event-list" id="event-list" aria-live="polite"><p class="event-empty">이벤트를 기다리는 중입니다.</p></div></section>
         </div>
