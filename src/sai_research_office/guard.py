@@ -7,7 +7,7 @@ import json
 
 from pydantic import ValidationError
 from fin_research.research.state import Brief
-from .models import Issue, Verification, now
+from .models import MAX_QUESTIONS_PER_TOPIC, Issue, Verification, now
 from .departments import runtime_for, optional_reply, review_unavailable
 from .agents import REVIEW_SCOPES
 from .retry_policy import normalize_issue
@@ -44,6 +44,8 @@ def plan_checks(run) -> Verification:
                 raise ValueError('필수 설명 주제가 계획에 없습니다.')
             if any(not (s.questions or s.db_items or s.db_ratios or s.account_items or s.changes) or any(not q.strip() for q in s.questions) for s in plan.subtopics):
                 raise ValueError('실행할 업무 누락')
+            if any(len(s.questions) > MAX_QUESTIONS_PER_TOPIC for s in plan.subtopics):
+                raise ValueError('주제당 조사 질문 수 초과')  # 마지막 라운드 호출량이 계획 크기에 비례하지 않게 막는다
             from fin_research.research.loop.planner import ResearchPlan
             for topic in plan.subtopics:
                 if topic.db_items or topic.db_ratios or topic.account_items or topic.changes:

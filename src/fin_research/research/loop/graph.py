@@ -45,6 +45,21 @@ def _location(item):
     return item.get("title") or item.get("source_xpath") or "위치 정보 없음"
 
 
+def _same_filing(evidence: dict, target) -> bool:
+    """이전 근거가 같은 공시의 것인지. 원문 근거는 파일명, 같은 주제에서 넘겨받은 DB·계산 근거는 조사 기준으로 확인한다."""
+    if str(evidence.get("source_file", "")).startswith(target.rcept_no):
+        return True
+    if evidence.get("source_format") not in ("db", "calc") or not evidence.get("context_key"):
+        return False
+    import json
+    try:
+        context = json.loads(evidence["context_key"])
+    except (TypeError, ValueError):
+        return False
+    return (context.get("rcept_no"), context.get("corp_code"), context.get("year"), context.get("scope")) == (
+        target.rcept_no, target.corp_code, target.fiscal_year, target.statement_scope)
+
+
 def run_once(
     question: str,
     persist_directory: Path,
@@ -326,8 +341,7 @@ def run_research_loop(
     if previous_result:
         # 청크 원문은 실행 중 메모리로만 넘기고 상위 Finding에는 검색어·청크 ID만 기록한다.
         old_evidences = previous_result.get("evidences", [])
-        if target and any(not str(e.get("source_file", "")).startswith(target.rcept_no)
-                          for e in old_evidences):
+        if target and any(not _same_filing(e, target) for e in old_evidences):
             raise ValueError("이전 검색 근거의 접수번호가 다릅니다.")
         initial_state.update(evidences=old_evidences,
             queries=list(previous_result.get("queries", [])),

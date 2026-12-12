@@ -81,10 +81,11 @@ def build_xml_chunks(
                 f"{index}번째 XML 문서의 텍스트가 비어 있습니다."
             )
 
-        from fin_research.ingestion.xml_layout import split_layout_text,TABLE_START
+        from fin_research.ingestion.xml_layout import split_layout_chunks,TABLE_START
         if TABLE_START in text:
             context=f"[검색 문맥 | {record['section']} | {record['title']}]"
-            pieces=split_layout_text(normalize_search_text(text),context,chunk_size,chunk_overlap,splitter)
+            # 표 조각은 표 순서·단위·구간·표 설명을 메타데이터로도 남긴다(원문에 있는 값만).
+            pieces=split_layout_chunks(normalize_search_text(text),context,chunk_size,chunk_overlap,splitter)
         elif record["document_type"] == "xml_financial_statement":
             # 재무제표는 머리말을 반복하고 행 단위로 분할한다.
             header = build_statement_header(record)
@@ -112,12 +113,14 @@ def build_xml_chunks(
 
         for piece in pieces:
             per_document[page_id] += 1
+            table = piece if isinstance(piece, dict) else {"text": piece}
 
             result.append({
                 **metadata,
+                **{key: value for key, value in table.items() if key != "text"},
                 "chunk_id": f"{page_id}_{per_document[page_id]:02d}",
                 "parent_id": page_id,
-                "text": piece,
+                "text": table["text"],
             })
 
     return result

@@ -292,8 +292,10 @@ class LiveBackend(MockBackend):
                 if assigned != item['evidence_id']:
                     raise ValueError('저장된 근거 번호와 재구성한 번호가 다릅니다.')
             self.registries[target.key] = registry
+        # 조사기가 마지막 라운드를 Office의 조사 라운드 한도와 같게 판단하게 한다(budget.yaml 값과 어긋나지 않게).
         return run_config(self.budget, self.registries[target.key], research_rcept_no=target.rcept_no,
-                          research_session_id=f'{run.run_id}:{run.revision}:{target.key}')
+                          research_session_id=f'{run.run_id}:{run.revision}:{target.key}',
+                          max_rounds=run.request.max_research_rounds)
 
     async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """상위 조직의 업무를 기존 다중 도구 Researcher에 전달하고 이전 검색 이력을 보존한다."""
@@ -312,8 +314,7 @@ class LiveBackend(MockBackend):
             if target.key not in self.researchers:
                 self.researchers[target.key] = make_loop_researcher(
                     search_tools=data.search_tools, account_tool=data.account_tool, source_format='xml',
-                    xml_version=data.xml_version, questions_per_subtopic=run.request.questions_per_topic,
-                    loop_rounds=run.request.loop_rounds,
+                    xml_version=data.xml_version, **researcher_options(run),
                     # 사람이 최종 확인하므로, 일부만 확인된 설명도 버리지 않고 '부분 결과'로 올린다.
                     keep_partial=True,
                     progress=lambda message, key=target.key: self.emit('tool_progress', target_key=key, message=str(message)))
@@ -483,6 +484,12 @@ class LiveBackend(MockBackend):
             return ''
         store, context = filing_access(await self.prepare(target), target)
         return capex_section(await asyncio.to_thread(capex_rows, store, context), context)
+
+
+def researcher_options(run: OfficeRun) -> dict:
+    """Office 요청의 조사 설정을 조사기 설정으로 옮긴다. 라운드 한도는 config()의 max_rounds로 따로 전달한다."""
+    return {'questions_per_subtopic': run.request.questions_per_topic, 'loop_rounds': run.request.loop_rounds,
+            'final_round_limit': run.request.final_round_limit}
 
 
 def revision_comments(run: OfficeRun) -> list[str]:

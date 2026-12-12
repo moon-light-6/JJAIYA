@@ -155,8 +155,71 @@ def number_summary(numbers: list[ResearchNumber]) -> str:
                      + " ".join(f"[{s}]" for s in n.source_ids) for n in numbers)
 
 
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+
+
+def _normalized(text: str) -> str:
+    """공백과 끝 마침표 차이만 있는 문장을 같은 문장으로 본다."""
+    return re.sub(r"\s+", " ", text or "").strip().rstrip(".").strip()
+
+
+def _sentences(text: str) -> list[str]:
+    return [s.strip() for s in _SENTENCE_END.split(text or "") if s.strip()]
+
+
+def _cited(text: str, candidates) -> list[str]:
+    """후보 근거 ID 가운데 글에 인용된 것. 장부 없이 쓰는 임시 번호(주제.r1.q1.S1)도 찾는다."""
+    return [c for c in dict.fromkeys(candidates)
+            if re.search(rf"(?<![A-Za-z0-9_.]){re.escape(c)}(?![A-Za-z0-9_])", text or "")]
+
+
+def _figures(text: str, candidates) -> set[str]:
+    from fin_research.research.text_checks import numbers_in
+    for identifier in sorted(candidates, key=len, reverse=True):
+        text = text.replace(identifier, " ")
+    # '2025년' 같은 연도 표기는 비교할 수치가 아니다. 남기면 같은 내용의 문장을 중복으로 알아보지 못한다.
+    return numbers_in(re.sub(r"(?<![\d,])(?:19|20)\d{2}\s*년", " ", text))
+
+
+def merge_explanations(previous: str, current: str, candidates) -> tuple[str, dict]:
+    """라운드마다 확인한 설명을 덮어쓰지 않고 이어 붙인다.
+
+    이전 문장은 두 경우에만 뺀다. 현재 설명에 같은 문장이 있거나, 문장의 출처와 숫자가 모두 현재 설명에 이미 있는 경우다.
+    숫자 없는 서술(예: 매출 감소 원인 설명)은 같은 문장이 아니면 남겨, 앞 라운드에서 확인한 원인이 사라지지 않게 한다.
+    """
+    old, new = _sentences(previous), _sentences(current)
+    new_ids, new_figures = set(_cited(current, candidates)), _figures(current, candidates)
+    seen = {_normalized(s) for s in new}
+    kept, dropped = [], []
+    for sentence in old:
+        key, figures = _normalized(sentence), _figures(sentence, candidates)
+        covered = key in seen or (figures and figures <= new_figures and set(_cited(sentence, candidates)) <= new_ids)
+        (dropped if covered else kept).append(sentence)
+        seen.add(key)
+    unique_new, current_keys = [], set()
+    for sentence in new:
+        if _normalized(sentence) not in current_keys:
+            current_keys.add(_normalized(sentence))
+            unique_new.append(sentence)
+    return " ".join(kept + unique_new), {"previous_sentences_kept": len(kept), "previous_sentences_dropped": dropped,
+                                         "current_sentences": len(unique_new)}
+
+
+def _merge_checks(previous: list[dict], current: list[dict], explanation: str) -> list[dict]:
+    """통과한 문장 확인은 최종 설명에 남은 문장만, 뺀 문장 기록은 중복 없이 남긴다."""
+    final = _normalized(explanation)
+    merged, seen = [], set()
+    for check in previous + current:
+        key = (_normalized(check.get("text", "")), bool(check.get("passed")))
+        if key in seen or (key[1] and key[0] not in final):
+            continue
+        seen.add(key)
+        merged.append(check)
+    return merged
+
+
 def merge_question(previous: QuestionFinding, current: QuestionFinding) -> QuestionFinding:
-    """부족한 설명만 재조사해도 기존 숫자·출처를 유지하고 성공 시 오래된 보류 안내를 제거한다."""
+    """부족한 설명만 재조사해도 기존 숫자·설명·출처를 유지하고 성공 시 오래된 보류 안내를 제거한다."""
     merged = current.model_copy(deep=True, update={"question": previous.question,
                                                  "attempts": previous.attempts + current.attempts})
     numbers = {n.metric: n for n in previous.numbers}
@@ -166,9 +229,12 @@ def merge_question(previous: QuestionFinding, current: QuestionFinding) -> Quest
             raise ValueError("재조사에서 동일 기준의 숫자가 충돌했습니다.")
         numbers[number.metric] = number
     merged.numbers = list(numbers.values())
-    merged.explanation = current.explanation or previous.explanation
+    known = list(dict.fromkeys(previous.evidence_ids + current.evidence_ids
+                               + [s.id for s in previous.sources + current.sources]
+                               + [i for n in merged.numbers for i in n.source_ids]))
+    merged.explanation, trace = merge_explanations(previous.explanation, current.explanation, known)
     # 확인 결과는 남긴 설명을 따라간다.
-    merged.sentence_checks = current.sentence_checks if current.explanation else previous.sentence_checks
+    merged.sentence_checks = _merge_checks(previous.sentence_checks, current.sentence_checks, merged.explanation)
     merged.component_status = {**previous.component_status, **{
         k: v for k, v in current.component_status.items() if v != "not_requested"}}
     sources = {s.id: s for s in previous.sources}
@@ -199,6 +265,15 @@ def merge_question(previous: QuestionFinding, current: QuestionFinding) -> Quest
         elif merged.numbers:
             pending_note = "설명 부분은 필요한 근거를 확보하지 못해 확정하지 못했습니다."
     merged.summary = "\n".join(s for s in (number_summary(merged.numbers), merged.explanation, pending_note) if s) or merged.summary
+    # 근거 목록은 최종 답변에 실제로 인용된 ID만 남긴다. 빠진 ID는 이번 시도 기록에 남겨 추적한다.
+    cited = _cited(merged.summary, known)
+    merged.evidence_ids = cited
+    merged.sources = [sources[i] for i in cited if i in sources]
+    if merged.attempts:
+        merged.attempts[-1] = {**merged.attempts[-1], "merge": {
+            **trace, "evidence_ids_cited": cited,
+            "evidence_ids_not_in_answer": [i for i in dict.fromkeys(previous.evidence_ids + current.evidence_ids)
+                                           if i not in cited]}}
     return merged
 
 
@@ -218,6 +293,30 @@ def evidence_quote(evidence, question, answer):
     from fin_research.retrieval.span_select import select_quote
     text = evidence.get("text", "")
     return text if evidence.get("source_file") == "fin.dart_financial_accounts" else select_quote(text, question, answer)
+
+
+class SharedStructuredSearch:
+    """질문의 첫 검색 결과 뒤에 같은 주제의 DB 조회·계산 근거를 한 번만 덧붙인다. 검색 전략 기록은 원래 검색기를 따른다."""
+
+    def __init__(self, search, items):
+        self.function, self.pending = search, list(items)
+
+    @property
+    def last_search_info(self):
+        return getattr(getattr(self.function, "__self__", None), "last_search_info", {})
+
+    @property
+    def collection_name(self):
+        return getattr(getattr(self.function, "__self__", None), "collection_name", None)
+
+    def search(self, question, top_k):
+        hits = self.function(question, top_k)
+        if not self.pending:
+            return hits
+        known = {(hit["source_file"], hit["chunk_id"]) for hit in hits}
+        extra = [dict(item) for item in self.pending if (item["source_file"], item["chunk_id"]) not in known]
+        self.pending = []
+        return list(hits) + extra
 
 
 class SharedEvidenceSearch:
@@ -262,10 +361,90 @@ def aggregate_questions(subtopic, context, records: list[QuestionFinding], round
         round=round_, retryable=any(r.retryable for r in records if r.status != "draft"))
 
 
+_STATUS_PRIORITY = {"insufficient_evidence": 0, "partial": 1}
+# 설명 질문 하나에 넘기는 같은 주제의 DB 조회·계산 근거 상한. 근거 풀과 모델 입력이 불필요하게 커지지 않게 한다.
+SHARED_STRUCTURED_LIMIT = 6
+
+
+def _metric_names(metric: str) -> set[str]:
+    """질문 문장에서 지표를 찾을 이름. 증감·증감률은 기준 지표 이름으로 찾는다. 예: '매출액' → 매출액, 매출"""
+    from fin_research.research.loop.tool_graph import LABELS
+    from sai_research_office.fact_ledger import metric_label
+    base = metric.split(":", 1)[1] if metric.startswith(("difference:", "growth_rate:")) else metric
+    label = re.sub(r"\s+", "", LABELS.get(base) or metric_label(base))
+    return {name for name in (label, label.removesuffix("액")) if len(name) >= 2}
+
+
+def shared_structured_evidence(records: list[QuestionFinding], index: int, question: str, registry, context) -> list[dict]:
+    """같은 주제의 숫자 조회가 확보한 DB 조회·계산 근거 가운데 이 질문이 이름으로 다루는 지표의 근거만 고른다.
+
+    같은 기업·연도·기준·공시(context_key)의 근거만 쓰고, 원래 전역 ID와 유형(DB 조회·계산·파생 지표)을 함께 남긴다.
+    계산 근거는 원문(계산식·입력값·입력 출처)을 바꾸지 않고, 입력 출처의 전역 ID를 title에 덧붙인다.
+    """
+    if registry is None:
+        return []
+    compact = re.sub(r"\s+", "", question)
+    context_key = context.model_dump_json()
+    by_chunk = {(e.source_file, e.chunk_id): e.evidence_id for e in registry.values()}
+    shared, seen = [], set()
+    for position, record in enumerate(records):
+        if position == index or record.task_kind != "numeric":
+            continue
+        for number in record.numbers:
+            if not any(name in compact for name in _metric_names(number.metric)):
+                continue
+            for source_id in number.source_ids:
+                evidence = registry.get(source_id)
+                if (evidence is None or source_id in seen or evidence.context_key != context_key
+                        or evidence.source_format not in ("db", "calc")):
+                    continue
+                seen.add(source_id)
+                if evidence.source_format == "db":
+                    kind, title = "db", f"DB 조회 수치 ({evidence.evidence_id})"
+                else:
+                    kind = "derived" if number.metric.startswith(("difference:", "growth_rate:")) else "calculation"
+                    try:
+                        inputs = json.loads(evidence.text).get("source_ids", [])
+                    except (ValueError, AttributeError):
+                        inputs = []
+                    ids = [by_chunk.get(("fin.dart_financial_accounts", chunk)) for chunk in inputs]
+                    title = (f"{'파생 지표' if kind == 'derived' else '코드 계산'} {number.metric} ({evidence.evidence_id}), "
+                             f"입력 출처: {', '.join(i for i in ids if i) or '확인 불가'}")
+                shared.append({**evidence.model_dump(exclude={"evidence_id"}), "title": title,
+                               "shared_from": {"evidence_id": evidence.evidence_id, "kind": kind,
+                                               "metric": number.metric, "question": record.question}})
+                if len(shared) >= SHARED_STRUCTURED_LIMIT:
+                    return shared
+    return shared
+
+
+def question_priority(index: int, record: QuestionFinding, corrections=frozenset()) -> tuple:
+    """재조사 순서. 값이 작을수록 먼저 실행한다.
+
+    Guard 정정 대상 → 시도 횟수가 적은 질문(미실행 포함) → 근거 없음 → 부분 결과 → 근거가 적은 질문 → 원래 순서.
+    시도 횟수를 먼저 보므로 같은 질문만 계속 선택되지 않는다.
+    """
+    return (index not in corrections, len(record.attempts), _STATUS_PRIORITY.get(record.status, 2),
+            len(record.evidence_ids), index)
+
+
+def select_questions(records: list[QuestionFinding], candidates: list[int], *, limit: int, final_round: bool,
+                     final_round_limit: int | None = None, corrections=frozenset()) -> list[int]:
+    """이번 라운드에 조사할 질문. 평소에는 limit개, 마지막 라운드에는 남은 미완료 질문을 모두(상한이 있으면 상한까지) 고른다."""
+    ordered = sorted(candidates, key=lambda index: question_priority(index, records[index], corrections))
+    if not final_round:
+        return ordered[:limit]
+    return ordered if final_round_limit is None else ordered[:max(limit, final_round_limit)]
+
+
 def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop_rounds=None,
                          top_k=5, loop_fn=None, account_tool=None, model=None, source_format="xml",
-                         xml_version=1, progress=None, keep_partial=False):
-    """상위 Researcher에 지연 로딩·공통 예산·질문별 다중 도구 조사를 연결한다."""
+                         xml_version=1, progress=None, keep_partial=False, final_round_limit=None):
+    """상위 Researcher에 지연 로딩·공통 예산·질문별 다중 도구 조사를 연결한다.
+
+    final_round_limit: 마지막 상위 라운드에 주제당 조사할 질문 수 상한. None이면 라운드당 질문 수 + 1이다.
+        계획 AI가 질문을 많이 만들어도 마지막 라운드 호출량이 이 수를 넘지 않는다.
+    """
     from fin_research.research.nodes.researcher import SearchToolCache
     from fin_research.research.loop.tool_graph import run_tool_research
 
@@ -274,6 +453,10 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
     rounds = loop_rounds if loop_rounds is not None else config.get("loop_max_iterations", 3)
     if type(limit) is not int or limit <= 0 or not 1 <= rounds <= 5 or not 1 <= top_k <= 10:
         raise ValueError("질문 수·검색 횟수·top_k 설정을 확인하세요.")
+    if final_round_limit is None:
+        final_round_limit = limit + 1
+    if type(final_round_limit) is not int or final_round_limit <= 0:
+        raise ValueError("마지막 라운드 질문 수 상한은 양의 정수여야 합니다.")
     if source_format not in ("xml", "pdf") or xml_version not in (1, 2):
         raise ValueError("문서 형식 또는 XML 버전이 올바르지 않습니다.")
     if source_format == "pdf" and xml_version != 1:
@@ -318,9 +501,21 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                    and (not task_kind or (r.task_kind == "numeric") == (task_kind == "numeric"))]
         numeric = [i for i in pending if records[i].task_kind == "numeric"]
         questions = [i for i in pending if records[i].task_kind != "numeric"]
-        # 앞선 미완료 질문의 재시도 때문에 감사의견 등 미실행 질문이 계속 밀리지 않게 한다.
-        questions.sort(key=lambda index: (index not in correction_indexes,bool(records[index].attempts)))
-        for index in numeric + questions[:limit]:
+        max_outer_rounds = (((config or {}).get("configurable") or {}).get("max_rounds")
+                            or (load_budget_config().get("research") or {}).get("max_rounds", 2))
+        # 미실행·근거 없음·부분 결과 순으로 고르고, 마지막 라운드에는 조사 기회를 못 받은 미완료 질문을 남기지 않는다.
+        # 질문마다 예산을 확인하므로 예산이 떨어지면 우선순위가 높은 질문까지만 실행하고 멈춘다.
+        # Guard가 특정 문장 정정을 되돌린 작업은 범위를 넓히지 않고 평소 한도로만 실행한다.
+        final_round = round_ >= max_outer_rounds and not correction_indexes
+        chosen = select_questions(records, questions, limit=limit, final_round=final_round,
+                                  final_round_limit=final_round_limit, corrections=correction_indexes)
+        if final_round:
+            # 상한 때문에 끝내 한 번도 조사하지 못한 질문은 '조사했지만 미완료'와 구분되게 남긴다.
+            note = f"마지막 라운드 질문 수 상한({max(limit, final_round_limit)}개)으로 이번 실행에서 조사하지 않았습니다."
+            for index in questions:
+                if index not in chosen and not records[index].attempts and note not in records[index].limitations:
+                    records[index].limitations.append(note)
+        for index in numeric + chosen:
             old = records[index]
             question = old.retry_question or old.question
             report_progress(progress, f"[{subtopic.id} / 라운드 {round_}] 다중 도구 조사: {question}")
@@ -341,6 +536,14 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                             if (item.source_file, item.chunk_id) not in known:
                                 seeds.append({**item.model_dump(), "evidence_id": f"S{len(seeds)+1}"})
                         memory["evidences"] = seeds
+                # 같은 주제의 숫자 조회가 확보한 DB 조회·계산 근거 중 이 질문이 다루는 지표의 근거를 설명 조사에 넘긴다.
+                # 첫 검색 결과 뒤에 붙여, 검색 근거의 번호와 순위를 바꾸지 않는다.
+                search_function, provided = sessions[key], []
+                if old.task_kind != "numeric":
+                    shared = shared_structured_evidence(records, index, question, registry, context)
+                    if shared:
+                        provided = [item["shared_from"]["evidence_id"] for item in shared]
+                        search_function = SharedStructuredSearch(search_function, shared).search
                 override = None
                 if old.task_kind == "numeric":
                     override = {"status": "ready", "metrics": subtopic.db_items, "ratios": subtopic.db_ratios,
@@ -354,7 +557,7 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                     options["keep_partial"] = True
                 result = await asyncio.to_thread(run_loop, question, context, tools.persist_directory,
                     max_rounds=rounds, top_k=top_k, budget=budget, account_tool=account_tool, model=model,
-                    search_function=sessions[key],
+                    search_function=search_function,
                     source_format=source_format, xml_version=xml_version, progress=progress,
                     **({"document_memory": memory} if memory else {}), **options)
                 document = result.get("document_research")
@@ -367,7 +570,13 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                 if document:
                     current.search_memory = {"queries": document.get("queries", []),
                         "chunk_ids": [e["chunk_id"] for e in document.get("evidences", [])],
+                        # 검색 결과가 아니라 인접 확장으로 들어온 조각. 원래 검색 결과와 구분해 추적한다.
+                        "neighbor_chunk_ids": [e["chunk_id"] for e in document.get("evidences", []) if e.get("neighbor_expansion")],
                         "search_calls_total": sum(not h.get("skipped") for h in document.get("history", []))}
+                if provided and current.attempts:
+                    # 넘겨준 근거와 실제 답변 인용을 구분한다. 인용하지 않은 근거는 evidence_ids에 들어가지 않는다.
+                    current.attempts[-1] = {**current.attempts[-1], "shared_evidence": {
+                        "provided": provided, "cited": [i for i in provided if i in current.evidence_ids]}}
                 records[index] = merge_question(old, current) if old.attempts else current
                 if result.get("stop_reason") == "budget_exceeded":
                     break
@@ -386,8 +595,6 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                 if budget_stop:
                     break
         finding = aggregate_questions(subtopic, context, records, round_)
-        max_outer_rounds = (((config or {}).get("configurable") or {}).get("max_rounds")
-                            or (load_budget_config().get("research") or {}).get("max_rounds", 2))
         if finding.status == "draft" or not finding.retryable or round_ >= max_outer_rounds:
             # 완료한 실행의 원문·장부 참조를 서버 노드의 클로저에 계속 쌓아두지 않는다.
             run_key = (((config or {}).get("configurable") or {}).get("research_session_id", id(brief)), context.model_dump_json(), subtopic.id)

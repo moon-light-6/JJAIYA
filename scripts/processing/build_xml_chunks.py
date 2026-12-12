@@ -58,13 +58,14 @@ def build_xml_chunks(records: list[dict[str, Any]], chunk_size: int, chunk_overl
     if not documents:
         raise ValueError("청킹할 XML 문서가 없습니다.")
     splitter = RecursiveCharacterTextSplitter(chunk_size=chunk_size, chunk_overlap=chunk_overlap)
-    from fin_research.ingestion.xml_layout import split_layout_text,TABLE_START
+    from fin_research.ingestion.xml_layout import split_layout_chunks,TABLE_START
     chunks=[]
     for document in documents:
         if TABLE_START in document.page_content:
             context=f"[검색 문맥 | {document.metadata['section']} | {document.metadata['title']}]"
-            chunks.extend(Document(page_content=piece,metadata=document.metadata) for piece in
-                split_layout_text(document.page_content,context,chunk_size,chunk_overlap,splitter))
+            chunks.extend(Document(page_content=piece['text'],metadata={**document.metadata,
+                **{key: value for key, value in piece.items() if key != 'text'}}) for piece in
+                split_layout_chunks(document.page_content,context,chunk_size,chunk_overlap,splitter))
         else:chunks.extend(splitter.split_documents([document]))
     per_document: defaultdict[str, int] = defaultdict(int)
     result: list[dict[str, Any]] = []

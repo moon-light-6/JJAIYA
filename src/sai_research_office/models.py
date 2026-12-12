@@ -13,6 +13,10 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# 계획 검증 단계에서 주제 하나에 허용하는 조사 질문 수 상한. 마지막 라운드 호출량도 이 수를 넘지 않는다.
+MAX_QUESTIONS_PER_TOPIC = 4
+
+
 class Contract(BaseModel):
     """오타 필드와 예상하지 못한 부서 간 입력을 거부한다."""
     model_config = ConfigDict(extra="forbid")
@@ -39,7 +43,9 @@ class OfficeRequest(Contract):
     mode: Literal["mock", "live"] = "mock"
     max_research_rounds: int = Field(default=2, ge=1, le=5)
     loop_rounds: int = Field(default=3, ge=1, le=5)
-    questions_per_topic: int = Field(default=2, ge=1, le=4)
+    questions_per_topic: int = Field(default=2, ge=1, le=MAX_QUESTIONS_PER_TOPIC)
+    final_round_questions_per_topic: int | None = Field(default=None, ge=1, le=MAX_QUESTIONS_PER_TOPIC,
+        description='마지막 조사 라운드에 주제당 조사할 질문 수 상한. 비우면 questions_per_topic + 1')
     max_department_actions: int = Field(default=80, ge=1, le=500)
     max_llm_calls: int = Field(default=200, ge=1, le=1000)
     max_total_tokens: int = Field(default=7000000, ge=1, le=10000000)
@@ -58,6 +64,19 @@ class OfficeRequest(Contract):
         if set(self.agent_models) - set('BCDEFGHIJKLM'):
             raise ValueError('A는 사람 총괄이며 모델을 배정할 수 없습니다. 새 실행은 B~F만 사용합니다.')
         return self
+
+    @model_validator(mode="after")
+    def final_round_not_below_regular(self):
+        """마지막 라운드 상한이 평소 라운드보다 작으면 조사기가 평소 한도를 쓰므로 설정과 실제가 어긋난다."""
+        if self.final_round_questions_per_topic is not None and self.final_round_questions_per_topic < self.questions_per_topic:
+            raise ValueError('마지막 라운드 질문 수는 라운드당 질문 수보다 작을 수 없습니다.')
+        return self
+
+    @property
+    def final_round_limit(self) -> int:
+        """조사기에 전달하는 마지막 라운드 주제당 질문 수."""
+        # 계획의 주제당 질문 수 상한(4)을 넘는 값은 의미가 없으므로 같은 상한으로 맞춘다.
+        return self.final_round_questions_per_topic or min(self.questions_per_topic + 1, MAX_QUESTIONS_PER_TOPIC)
 
     @model_validator(mode="after")
     def unique_targets(self):
