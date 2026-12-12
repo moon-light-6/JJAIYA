@@ -73,8 +73,13 @@ def material(run):
                           'table_layout_version':item.get('table_layout_version'),
                           'table_structure_hash':item.get('table_structure_hash'),
                           'text': text[:5000], 'truncated': len(text) > 5000})
+    findings = {key: [brief_finding(f) for f in items] for key, items in run.findings.items()}
+    if run.request.number_mode == 'cards':
+        # 카드 경로: 루프 내부 한계·원값 요약 대신 카드 기준 요약·한계를 준다 (설계 22장)
+        from .card_report import review_findings
+        findings = {key: review_findings(run, key, items) for key, items in findings.items()}
     return {'plans': run.plans, 'source_cards': cards,
-            'findings': {key: [brief_finding(f) for f in items] for key, items in run.findings.items()},
+            'findings': findings,
             'fact_ledger':run.fact_ledger,'note_facts':run.note_facts,
             'verification': brief_verification(run.verification),
             'source_text_truncated': clipped, 'human_feedback': run.feedback[-4:],
@@ -146,6 +151,16 @@ async def verifying(backend, run, final):
                     'previous_round_reports도 이전 회차 기록이다. ' + ARTIFACT_RULE,
                 'required_research_topics':run.request.required_research_topics,
                 'required_verification_items':run.request.required_verification_items}
+        if run.request.number_mode == 'cards':
+            # E에게는 카드 번호 대신 값이 채워진 초안과 카드 표를 준다. 해시 ID 사실 장부는 빼서 두 번호 체계가 섞이지 않게 한다.
+            from .card_report import review_material
+            cards = review_material(run)
+            data.pop('fact_ledger', None)
+            data['fact_cards'] = cards['fact_cards']
+            # 수집 결과 요약도 같은 규칙으로 렌더링되므로 Guard ②에도 표기 규칙을 준다 (실행 46c85555)
+            data['display_rules'] = cards['display_rules']
+            if final:
+                data['drafts'] = cards['drafts']
         review = await team.review('E', 'guard_report' if final else 'guard_collection', data)
         result.details['guard_llm'] = review
         if data['source_text_truncated']:

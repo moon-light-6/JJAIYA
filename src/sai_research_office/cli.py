@@ -24,6 +24,7 @@ def parser():
     create = sub.add_parser('create', help='JSON 요청으로 계획 생성')
     create.add_argument('--input', type=Path, required=True)
     create.add_argument('--allow-api-calls', action='store_true')
+    create.add_argument('--plan-from', help='짝 비교용: 사람이 승인한 다른 실행의 계획을 복사 (대상이 같아야 함)')
     advance = sub.add_parser('advance', help='승인된 업무 수행 또는 반려 계획 재작성')
     advance.add_argument('run_id')
     advance.add_argument('--allow-api-calls', action='store_true')
@@ -61,7 +62,8 @@ async def perform(args):
     """CLI와 화면이 같은 서비스·상태 전이를 사용하게 한다."""
     service = OfficeService(RunStore(args.store), allow_live=getattr(args, 'allow_api_calls', False))
     if args.command == 'create':
-        summary(await service.create(OfficeRequest.model_validate_json(args.input.read_text(encoding='utf-8-sig'))))
+        summary(await service.create(OfficeRequest.model_validate_json(args.input.read_text(encoding='utf-8-sig')),
+                                     plan_from=args.plan_from))
     elif args.command == 'advance':
         run = service.store.get(args.run_id)
         if run.request.mode == 'live' and not args.allow_api_calls:

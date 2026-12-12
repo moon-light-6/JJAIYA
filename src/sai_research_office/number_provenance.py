@@ -303,7 +303,8 @@ _QUESTION_PREFIX = re.compile(r'^\s*미해결 질문\s*:\s*')
 # '…요인은 무엇인가?', '…소송가액은 얼마인가?', '…어떻게 설명되어 있는가?' 같은 질문 어미
 _QUESTION_ENDING = re.compile(r'\s*(?:(?:은|는|이|가)\s+)?(?:무엇|얼마|어떠한가)(?:인가|인지)?\s*\?\s*$')
 # '…배경은 공시에서 어떻게 설명되어 있는가?' → '…배경' (가장 뒤의 은/는 앞까지)
-_HOW_ENDING = re.compile(r'^(.*\S)(?:은|는)\s+[^?]*어떻게[^?]*\?\s*$')
+# '또는'의 '는'은 조사가 아니다 (70b1a535: '영업외손익, 법인세 또'에서 잘림)
+_HOW_ENDING = re.compile(r'^(.*\S)(?<!또)(?:은|는)\s+[^?]*어떻게[^?]*\?\s*$')
 
 
 def reader_limitations(limitations: list[str]) -> list[str]:

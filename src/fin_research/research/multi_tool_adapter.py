@@ -141,6 +141,9 @@ def number_summary(numbers: list[ResearchNumber]) -> str:
 
 def merge_question(previous: QuestionFinding, current: QuestionFinding) -> QuestionFinding:
     """부족한 설명만 재조사해도 기존 숫자·출처를 유지하고 성공 시 오래된 보류 안내를 제거한다."""
+    if previous.card_answer and not current.card_answer:
+        # 카드 답 재시도가 답을 만들지 못하면 이전 답·상태·요약을 지키고 시도 기록만 더한다 (실행 31430714)
+        return previous.model_copy(deep=True, update={"attempts": previous.attempts + current.attempts})
     merged = current.model_copy(deep=True, update={"question": previous.question,
                                                  "attempts": previous.attempts + current.attempts})
     numbers = {n.metric: n for n in previous.numbers}
@@ -303,6 +306,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                    and (not task_kind or (r.task_kind == "numeric") == (task_kind == "numeric"))]
         numeric = [i for i in pending if records[i].task_kind == "numeric"]
         questions = [i for i in pending if records[i].task_kind != "numeric"]
+        if inp.get("repair_only"):
+            # Office Guard 재시도 회차: 지적받은 질문과 이미 조사한 질문만 고친다. 아직 조사하지 않은 질문은 열지 않는다.
+            questions = [i for i in questions if i in correction_indexes or records[i].attempts]
         # 앞선 미완료 질문의 재시도 때문에 감사의견 등 미실행 질문이 계속 밀리지 않게 한다.
         questions.sort(key=lambda index: (index not in correction_indexes,bool(records[index].attempts)))
         for index in numeric + questions[:limit]:
@@ -337,7 +343,9 @@ def make_tool_researcher(*, search_tools=None, questions_per_subtopic=None, loop
                 options = {"plan_override": override} if override is not None else {}
                 if answer_format == "cards" and old.task_kind != "numeric":
                     options["answer_options"] = {"format": "cards", "notes": question_notes.get(index, []),
-                                                 "human_feedback": inp.get("human_feedback") or ""}
+                                                 "human_feedback": inp.get("human_feedback") or "",
+                                                 # 지적이 있으면 이전 근거로 다시 답한다(이전 평가가 충분할 때만, 루프가 판단)
+                                                 "reanswer": bool(question_notes.get(index))}
                 result = await asyncio.to_thread(run_loop, question, context, tools.persist_directory,
                     max_rounds=rounds, top_k=top_k, budget=budget, account_tool=account_tool, model=model,
                     search_function=sessions[key],

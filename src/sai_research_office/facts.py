@@ -19,7 +19,7 @@ from .models import Contract, Issue
 from .number_provenance import _NUM, _UNIT_HEADER, _UNIT_WON, header_scale, read_numbers
 
 Period = Literal['current', 'prior', 'change']
-Kind = Literal['won', 'pct', 'count', 'ratio']
+Kind = Literal['won', 'pct', 'count', 'ratio', 'pp']   # pp: 퍼센트포인트(비율 값의 차이)
 Origin = Literal['db', 'calc', 'source']
 
 
@@ -49,6 +49,8 @@ class Quote(Contract):
     source_text: str = Field(description="근거 원문에 적힌 글자 그대로. 예: '2,754억 원', '1,121,395', '12.3%'")
     unit: str = Field(description="원문 표기 그대로의 단위. 숫자 옆이나 표 머리글·열 이름에서 읽는다. "
                                   "예: '백만원', '원', '억 원', '%', '건'")
+    # 기본값 none: 이 필드가 생기기 전에 저장된 답도 읽는다. 증감 카드에서 none이면 direction_missing.
+    direction: Literal['increase', 'decrease', 'none'] = Field('none', description="증감 인용의 방향. period가 change면 increase(증가) 또는 decrease(감소), 아니면 none. 원문이 감소액을 양수로 적어도 decrease")
 
 
 class Statement(Contract):
@@ -108,6 +110,11 @@ def _calc_formula(metric: str, label_of) -> tuple[str, list[str]]:
 
 def facts_from_ledger(entries: list[dict], book: FactBook) -> list[Fact]:
     """fact_ledger의 검증된 항목을 카드로 등록한다. DB 값을 먼저, 계산 값을 뒤에 등록한다."""
+    return [fact for _, fact in ledger_cards(entries, book)]
+
+
+def ledger_cards(entries: list[dict], book: FactBook) -> list[tuple[dict, Fact]]:
+    """(장부 항목, 카드) 쌍. 같은 장부를 다시 넣어도 카드 번호는 그대로다."""
     from .fact_ledger import metric_label
 
     verified = [e for e in entries if e.get('verification') == 'verified']
@@ -126,7 +133,7 @@ def facts_from_ledger(entries: list[dict], book: FactBook) -> list[Fact]:
             fact = book.add(period='change' if metric.startswith(('difference:', 'growth_rate:')) else 'current',
                             kind='won' if change else 'pct', origin='calc', formula=formula, inputs=inputs, **common)
         by_metric[metric] = fact
-        added.append(fact)
+        added.append((entry, fact))
     return added
 
 
@@ -160,7 +167,8 @@ def locate_quote(source_text: str, evidence_text: str) -> int | None:
     hay, positions = _squeeze(evidence_text)
     start = hay.find(needle)
     while start != -1:
-        if _number_boundary(hay, start, start + len(needle)):
+        # 경계는 원래 글에서 본다. 공백을 뺀 글에서는 표의 이웃 칸 '1,303,365 1,775,057'이 한 숫자처럼 붙는다 (실행 1540927d)
+        if _number_boundary(evidence_text, positions[start], positions[start + len(needle) - 1] + 1):
             return positions[start]
         start = hay.find(needle, start + 1)
     return None
@@ -168,11 +176,38 @@ def locate_quote(source_text: str, evidence_text: str) -> int | None:
 
 _COUNT = re.compile(rf'^({_NUM})\s*(건|명|개사|개|곳|회|주)$')
 _PLAIN = re.compile(rf'^{_NUM}$')
+_COUNT_UNITS = ('건', '명', '개사', '개', '곳', '회', '주')
 # 음수 표기: '(608,654)', '(608,654) 원', '△1,234', '-1,234억 원'
 _NEGATIVE = re.compile(r'^\(([^()]+)\)\s*(.*)$|^[△▲▽\-−]\s*(.+)$')
 # 표 머리 행의 % 칸: '이자율(%)', '| % |', '(단위: %)'
 _PCT_CELL = re.compile(r'\(\s*%\s*\)|(?:^|\|)\s*%\s*(?:\||$)|단위\s*[:：]\s*%')
-_PERCENT_UNITS = ('%', '%p')
+_PERCENT_UNITS = ('%',)
+# 퍼센트포인트. '%'와 다른 종류다: 부채비율 '14.7%p 감소'를 '14.70% 감소'로 바꾸면 뜻이 달라진다 (실행 f891026b)
+_POINT_UNITS = ('%p', '％p', '%포인트', '퍼센트포인트', 'pp', '%pt')
+_POINT = re.compile(rf'^({_NUM})\s*(?:[%％]\s*p|[%％]\s*pt|[%％]\s*포인트|퍼센트\s*포인트)$', re.IGNORECASE)
+
+
+_BARE_SCALES = ('천', '만', '백만', '억', '십억', '조')
+_DIRECTION_WORD = re.compile(r'\s*(증가|감소)(?:한|했다|하였다|함)?\s*$')
+
+
+def _won_unit(declared: str) -> str:
+    """D가 '억'·'조·억'처럼 '원' 없는 배수로 적어도 원화 단위로 본다(실행 b56dd40f).
+    배수 하나면 '억원' 꼴로 바꾸고, 여럿이면 원화 표시만 남긴다(값은 인용 글자에서 계산한다)."""
+    if declared in _BARE_SCALES:
+        return declared + '원'
+    parts = [p for p in re.split(r'[·,/]', declared.removesuffix('원')) if p]
+    if len(parts) > 1 and all(p in _BARE_SCALES for p in parts):
+        return '배수혼합원'
+    return declared
+
+
+def split_direction_word(source_text: str) -> tuple[str, str | None]:
+    """'4,270억 감소' → ('4,270억', 'decrease'). 인용 끝의 증감 낱말을 떼어 방향으로 돌려준다."""
+    match = _DIRECTION_WORD.search(source_text)
+    if not match or match.start() == 0:
+        return source_text, None
+    return source_text[:match.start()].strip(), 'increase' if match.group(1) == '증가' else 'decrease'
 
 
 class UnitProblem(Exception):
@@ -214,12 +249,15 @@ def quote_value(source_text: str, unit: str, evidence_text: str, position: int,
     - 단위 없는 소수는 '%'로 적었고 같은 표 머리 행에 % 칸이 있을 때만 % 값이다.
     맞지 않으면 UnitProblem(unit_unknown 또는 unit_mismatch)을 낸다.
     """
-    declared = re.sub(r'\s+', '', unit)
+    declared = _won_unit(re.sub(r'\s+', '', unit))
     text = source_text.strip()
     negative = _NEGATIVE.match(text)
     if negative:
         text = (negative.group(3) or negative.group(1).strip() + negative.group(2)).strip()
-    sign = -1 if negative else 1
+    # 앞 말에 공백 없이 붙은 괄호는 설명 괄호다: '당기순이익(1,362억)'은 양수 (실행 93c48d0c)
+    remark = bool(negative and negative.group(3) is None and 0 < position <= len(evidence_text)
+                  and evidence_text[position - 1].isalnum())
+    sign = -1 if negative and not remark else 1
     count = _COUNT.match(text)
     if count:
         if declared != count.group(2):
@@ -233,10 +271,23 @@ def quote_value(source_text: str, unit: str, evidence_text: str, position: int,
         header = nearest_header(evidence_text, position, earlier_chunks)
         scale = header_scale(header) if header else None
         if scale is None:
+            # 원문에 단위가 빠진 개수: '13의 소송사건'(같은 문장 피고 쪽은 '49건') (실행 2fe9cb26)
+            after = evidence_text[position + len(source_text.strip()):].lstrip()
+            if (declared in _COUNT_UNITS and '.' not in text and not negative
+                    and not re.match(r'(?:원|억|조|만|천|백|%|％)', after)):
+                return ('count', Decimal(text.replace(',', '')),
+                        f"원문에 단위 없음 · D가 적은 단위 '{declared}'", declared)
             raise UnitProblem('unit_unknown', '원문에서 원화 단위 머리글을 찾지 못했습니다. 단위가 붙은 글자를 인용하세요.')
         if _UNIT_WON.get(declared) != scale:
             raise UnitProblem('unit_mismatch', f"원문 머리글은 '단위: {header}'입니다.")
         return 'won', sign * Decimal(text.replace(',', '')) * scale, f'표 머리글: 단위 {header}', ''
+    point = _POINT.match(text)
+    if point:
+        if declared.lower() not in _POINT_UNITS:
+            raise UnitProblem('unit_mismatch', f"인용 글자의 단위는 퍼센트포인트(%p)입니다. unit을 '%p'로 적으세요.")
+        return 'pp', sign * Decimal(point.group(1).replace(',', '')), '인용 표기', ''
+    if declared.lower() in _POINT_UNITS:
+        raise UnitProblem('unit_mismatch', f"인용 글자 '{source_text}'에 퍼센트포인트(%p) 표기가 없습니다.")
     mentions = read_numbers(text)
     if len(mentions) != 1 or mentions[0].raw.replace(' ', '') != text.replace(' ', ''):
         raise UnitProblem('unit_unknown', '숫자 하나와 그 단위만 인용하세요.')
@@ -272,6 +323,18 @@ def chunk_loader(target_key: str, root: str | Path = 'data/processed/xml/dart') 
 _QUOTE_REF = re.compile(r'\{(q\d+)(\|abs)?\}')
 
 
+_FOREIGN = re.compile(r'USD|US\$|EUR|JPY|CNY|GBP|HKD|SGD|VND|달러|유로|위안|파운드|엔화|\$|€|¥|£', re.IGNORECASE)
+FOREIGN_DETAIL = '외화 값은 아직 카드로 만들 수 없습니다. 인용과 그 숫자를 쓰는 문장 부분을 빼세요.'
+
+
+def foreign_currency(source_text: str, unit: str, evidence_text: str, position: int) -> bool:
+    """인용 글자·적은 단위나 원문에서 인용 바로 앞(공백 제외 6글자)에 외화 표기가 있는지."""
+    if _FOREIGN.search(source_text) or _FOREIGN.search(unit):
+        return True
+    before = re.sub(r'\s+', '', evidence_text[max(0, position - 12):position])[-6:]
+    return bool(_FOREIGN.search(before))
+
+
 def register_answer(answer: DocAnswer, evidences: dict[str, dict], book: FactBook, subtopic_id: str = '',
                     earlier_chunks: Callable[[str], list[str]] = lambda chunk_id: []) -> tuple[list[Statement], list[Issue]]:
     """인용을 원문과 대조해 카드로 등록하고, 문장의 {q#}를 {F#}로 바꾼다.
@@ -292,11 +355,23 @@ def register_answer(answer: DocAnswer, evidences: dict[str, dict], book: FactBoo
                                 detail=f'{quote.evidence_id}는 근거 장부에 없습니다.', **common))
             continue
         text = evidence.get('text', '')
+        source_text, word = split_direction_word(quote.source_text)
+        if word and quote.period == 'change' and quote.direction not in ('none', word):
+            issues.append(Issue(code='direction_conflict', subject=quote.label, location=location,
+                                detail=f"{quote.key} '{quote.source_text}': 인용 낱말과 밝힌 방향이 다릅니다.", **common))
+            continue
+        if word:   # 낱말은 떼고 숫자·단위만 카드로. 방향은 D가 밝힌 값을 쓴다
+            quote = quote.model_copy(update={'source_text': source_text,
+                                             'direction': quote.direction if quote.direction != 'none' else word})
         position = locate_quote(quote.source_text, text)
         if position is None:
             issues.append(Issue(code='quote_not_in_source', subject=quote.label, location=location,
                                 detail=f"{quote.evidence_id} 원문에 '{quote.source_text}'가 없습니다. "
                                        '원문에 있는 글자 그대로 인용하거나 인용을 빼세요.', **common))
+            continue
+        if foreign_currency(quote.source_text, quote.unit, text, position):
+            issues.append(Issue(code='foreign_currency', subject=quote.label, location=location,
+                                detail=f"{quote.key} '{quote.source_text}': {FOREIGN_DETAIL}", **common))
             continue
         try:
             kind, value, unit_basis, unit = quote_value(
@@ -305,6 +380,20 @@ def register_answer(answer: DocAnswer, evidences: dict[str, dict], book: FactBoo
             issues.append(Issue(code=problem.code, subject=quote.label, location=location,
                                 detail=f"{quote.key} '{quote.source_text}': {problem.detail}", **common))
             continue
+        if quote.period == 'change':
+            # 부호는 D가 밝힌 방향으로 정한다. 원문 부호(△·-·괄호)와 어긋나면 막는다.
+            if quote.direction == 'none':
+                issues.append(Issue(code='direction_missing', subject=quote.label, location=location,
+                                    detail=f"{quote.key} '{quote.source_text}': 증감 인용에 증가·감소 방향이 없습니다.",
+                                    **common))
+                continue
+            if value < 0 and quote.direction == 'increase':
+                issues.append(Issue(code='direction_conflict', subject=quote.label, location=location,
+                                    detail=f"{quote.key} '{quote.source_text}': 원문은 음수인데 증가라고 했습니다.",
+                                    **common))
+                continue
+            if value > 0 and quote.direction == 'decrease':
+                value = -value
         fact = book.add(label=quote.label, period=quote.period, kind=kind, value=value, origin='source',
                         evidence_ids=[quote.evidence_id], source_text=quote.source_text,
                         unit_basis=unit_basis, unit=unit)

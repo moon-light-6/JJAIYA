@@ -95,7 +95,7 @@ class MockBackend:
                 # cards 모의: D는 원문 숫자 하나를 인용하고 숫자 없는 문장 하나를 낸다.
                 card = {'status': 'answered', 'missing': [],
                         'quotes': [{'key': 'q1', 'label': f"{topic['title']} 합성 금액", 'period': 'current',
-                                    'evidence_id': eid, 'source_text': '1,000', 'unit': '백만원'}],
+                                    'evidence_id': eid, 'source_text': '1,000', 'unit': '백만원', 'direction': 'none'}],
                         'statements': [{'text': f"{topic['title']} 합성 금액은 {{q1}}입니다.", 'evidence_ids': [eid]}]}
                 # 모의 실행도 C의 숫자 업무 뒤에는 D가 처리할 미완료 설명 질문을 남긴다.
                 questions = [QuestionFinding(question=q, status='insufficient_evidence' if actor == 'C' else 'draft',
@@ -133,8 +133,9 @@ class MockBackend:
             async def ask(system, user):
                 # 모의 F: D 문장을 그대로 옮긴다. 결론은 숫자 없는 고정 문장.
                 if '[D 문장]' in user:
-                    block = user.split('[D 문장]\n', 1)[1].split('\n\n', 1)[0]
-                    return ' '.join(line.removeprefix('- ') for line in block.splitlines())
+                    blocks = [user.split(f'[{name}]\n', 1)[1].split('\n\n', 1)[0] for name in ('C 문장', 'D 문장')]
+                    return ' '.join(line.removeprefix('- ') for block in blocks for line in block.splitlines()
+                                    if line != '- 없음')
                 return '모의 결론입니다.'
             drafts = {}
             for t in run.request.targets:
@@ -266,6 +267,9 @@ class LiveBackend(MockBackend):
                     loop_rounds=run.request.loop_rounds,
                     progress=lambda message, key=target.key: self.emit('tool_progress', target_key=key, message=str(message)))
             researcher = self.researchers[target.key]
+            # Guard ② 재시도 회차(이전 판정이 막음)는 지적받은 질문만 고친다. 새 질문은 고칠 기회가 없어 열지 않는다 (설계 18.3 안 A)
+            repair_only = bool(run.guard_retries.get(f'r{run.revision}:collection') and run.verification
+                               and any(i.severity == 'blocking' for i in run.verification.issues))
             brief = Brief.model_validate(run.plans[target.key])
             old = {f['subtopic_id']: Finding.model_validate(f) for f in run.findings.get(target.key, [])}
             with use_run_companies([resolved(target).company_config]):
@@ -289,6 +293,7 @@ class LiveBackend(MockBackend):
                                             'document_corrections':[{'text':i.location,'detail':i.detail} for i in (run.verification.issues if run.verification else [])
                                                 if actor=='D' and i.code in CORRECTION_CODES and i.target_key==target.key and topic.id in i.subtopic_ids and i.location],
                                             'force_numeric': numeric_recheck(run, target.key, topic.id),
+                                            'repair_only': repair_only,
                                             **(card_inputs(topic.id) if cards else {})}, config)
                     for finding in out['findings']:
                         old[finding.subtopic_id] = finding
@@ -381,7 +386,7 @@ class LiveBackend(MockBackend):
         from langchain_core.messages import HumanMessage, SystemMessage
         from fin_research.llm.client import message_text
         from fin_research.llm.router import get_llm_for_role
-        from .card_report import retry_notes, write_draft
+        from .card_report import CONCLUSION, ledger_statements, retry_notes, write_draft
         from .facts import Fact, FactBook
         llm = get_llm_for_role('writer', budget=self.budget)
 
@@ -394,10 +399,13 @@ class LiveBackend(MockBackend):
             draft, warnings = await write_draft(
                 ask, company=target.company, year=target.fiscal_year, topics=run.plans[target.key]['subtopics'],
                 statements=run.statements.get(target.key, []), book=book,
+                c_statements=ledger_statements(run.fact_ledger.get(target.key, []), book),
                 known={e['evidence_id'] for e in run.evidences.get(target.key, [])},
-                notes=retry_notes(issues, target.key))
+                notes=retry_notes(issues, target.key,
+                                  [t['title'] for t in run.plans[target.key]['subtopics']] + [CONCLUSION]))
             for warning in warnings:
                 self.emit('tool_progress', target_key=target.key, message=f'F 작성: {warning}')
+            run.facts[target.key] = [f.model_dump(mode='json') for f in book.facts]   # C 문장이 쓴 카드도 저장
             drafts[target.key] = draft
         return drafts
 

@@ -14,8 +14,8 @@ const issueCategory = issue => ({actual_error:'실제 오류',missing_data:'자�
   unclear_basis:'기준 불명확',review_required:'해석 검토 필요'}[issue.category] || (issue.severity === 'blocking' ? '진행 차단' : '주의'));
 const modeName = mode => mode === 'live' ? '실제 실행' : '모의 실행';
 const scopeName = scope => scope === 'separate' ? '별도재무제표' : '연결재무제표';
-const modelName = key => ({large:'GPT · 상위 모델',small:'GPT · 경량 모델',gpt6:'GPT',
-  claude:'Claude',deepseek:'딥시크',gemini:'제미나이'}[key] || key || '서버 기본 모델');
+const modelName = key => ({large:'GPT · 상위 모델',small:'GPT · 경량 모델',
+  gpt6:'GPT-6',claude:'Claude',deepseek:'딥시크',gemini:'제미나이'}[key] || key || '서버 기본 모델');
 
 function buildModelSelectors() {
   // 사람 A를 제외한 5명에게 동일한 네 공급자 선택 항목을 제공한다.
@@ -23,7 +23,7 @@ function buildModelSelectors() {
     const box = document.createElement('div'), label = document.createElement('label'), select = document.createElement('select');
     label.htmlFor = select.id = 'model-' + id;
     label.textContent = id + ' · ' + role;
-    for (const [key, name] of [['gpt','GPT'],['claude','Claude'],['deepseek','딥시크'],['gemini','제미나이']]) select.add(new Option(name, key));
+    for (const [key, name] of [['gpt6','GPT-6'],['gpt','GPT (상위·경량 혼합)'],['claude','Claude'],['deepseek','딥시크'],['gemini','제미나이']]) select.add(new Option(name, key));
     box.append(label, select);
     $('agent-models').append(box);
   }
@@ -212,6 +212,11 @@ async function list() {
   $('runs').replaceChildren(new Option('실행을 선택하세요', ''), ...rows.map(r =>
     new Option((statusNames[r.status] || '저장된 실행') + ' · ' + r.request + ' · ' + r.run_id.slice(0, 8), r.run_id)));
   $('runs').value = active;
+  const chosen = $('plan-from').value;
+  $('plan-from').replaceChildren(new Option('B가 새로 작성', ''), ...rows.filter(r => r.plan_approved).map(r =>
+    new Option('복사: ' + r.request + ' · ' + (r.number_mode || 'legacy') + ' · Guard ' +
+      (r.agent_guard_enabled === false ? '끔' : '켬') + ' · ' + r.run_id.slice(0, 8), r.run_id)));
+  $('plan-from').value = chosen;
 }
 
 async function load() {
@@ -295,9 +300,11 @@ $('create').onclick = async () => {
     $('error').textContent = '';
     if ($('mode').value === 'live' && !canRunLive) throw Error('이 서버는 모의 실행 전용입니다.');
     $('create').disabled = true;
-    const result = await api('/runs', {request: $('request').value,
-      targets: JSON.parse($('targets').value), mode: $('mode').value,
-      agent_models: selectedModels(), agent_guard_enabled: $('guard-enabled').checked});
+    const planFrom = $('plan-from').value;
+    const result = await api('/runs' + (planFrom ? '?plan_from=' + encodeURIComponent(planFrom) : ''), {
+      request: $('request').value, targets: JSON.parse($('targets').value), mode: $('mode').value,
+      agent_models: selectedModels(), agent_guard_enabled: $('guard-enabled').checked,
+      number_mode: $('number-mode').value});
     active = result.run_id;
     state = null;
     disableActions();

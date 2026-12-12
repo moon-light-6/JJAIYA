@@ -115,3 +115,18 @@ def test_card_checks_report_uses_draft_paragraphs():
     _, issues = card_checks(run, KEY, [ledger('revenue', '매출액', '100', ['S1'])], final=True)
     assert [(i.code, i.location, i.artifact) for i in issues] == [
         ('bare_number', '수익성#2', 'draft'), ('unknown_evidence', '수익성#2', 'draft')]
+
+
+
+def test_allowed_ordinal_markers():
+    from sai_research_office.fact_checks import bare_numbers
+    assert bare_numbers('제1종 수익권과 제2차 사업, 제15기') == []
+
+
+@pytest.mark.parametrize('text, found', [
+    ('신용등급 B0를 받았다', []), ('기업어음 A2+ 등급', []), ('Baa1 등급', []), ('A1 1,000억', ['1,000']),
+    ('USD 312', ['312']), ('ROE10%', ['10']), ('B5억원', ['5']),
+])
+def test_digits_glued_to_latin_letters_are_codes(text, found):
+    """신용등급·코드 표기의 숫자는 데이터가 아니다. 단위가 붙거나 띄어 쓴 숫자는 계속 잡는다 (실행 b88eec8c)."""
+    assert bare_numbers(text) == found

@@ -124,9 +124,10 @@ def answer(**fields):
     return DocAnswer.model_validate({'status': 'answered', **fields})
 
 
-def quote(key, label, period, evidence_id, source_text, unit):
+def quote(key, label, period, evidence_id, source_text, unit, direction=None):
     return {'key': key, 'label': label, 'period': period, 'evidence_id': evidence_id,
-            'source_text': source_text, 'unit': unit}
+            'source_text': source_text, 'unit': unit,
+            'direction': direction or ('increase' if period == 'change' else 'none')}
 
 
 def test_register_answer_turns_quotes_into_cards():
@@ -163,3 +164,149 @@ def test_register_answer_reports_bad_quotes_without_cards():
     # 재시도 지시는 문제가 된 인용과 이유만 담는다. 틀린 문장 전체를 다시 보여 주지 않는다.
     assert '현금은' not in issues[0].detail and issues[0].location == 'q1 · S98'
     assert issues[3].detail == "q5 '1,121,395': 원문 머리글은 '단위: 백만원'입니다."
+
+
+
+def test_change_sign_comes_from_declared_direction():
+    """실행 fb0443d5: 원문이 '감소액'을 양수로 적었다. D가 decrease라고 밝히면 음수 카드가 된다."""
+    text = '현금및현금성자산 감소액 | 471,600 (단위: 백만원)'
+    evidences = {'S1': {'text': '(단위: 백만원)\n구분 | 당기\n현금및현금성자산 감소액 | 471,600'},
+                 'S2': {'text': '(단위: 백만원)\n구분 | 당기\n영업이익 증감 | (12,300)'}}
+    book = FactBook(KEY)
+    statements, issues = register_answer(answer(
+        quotes=[quote('q1', '현금 감소액', 'change', 'S1', '471,600', '백만원', 'decrease'),
+                quote('q2', '영업이익 증감', 'change', 'S2', '(12,300)', '백만원', 'increase'),
+                quote('q3', '현금 감소액', 'change', 'S1', '471,600', '백만원', 'none')],
+        statements=[{'text': '현금은 {q1|abs} 감소했다.', 'evidence_ids': ['S1']}]), evidences, book)
+    assert book.facts[0].value == Decimal('-471600000000') and statements[0].text == '현금은 {F1|abs} 감소했다.'
+    assert [i.code for i in issues] == ['direction_conflict', 'direction_missing']
+    from sai_research_office.fact_checks import check_texts
+    assert check_texts([('x', '', statements[0].text)], book, artifact='findings', known_evidence={'S1'}) == []
+
+
+@pytest.mark.parametrize('raw, unit, expected', [
+    ('3,225억', '억', Decimal('322500000000')), ('28조 9,704억', '조·억', Decimal('28970400000000')),
+    ('1조 3,189억', '억', Decimal('1318900000000')), ('3,225억원', '억 원', Decimal('322500000000'))])
+def test_bare_won_scale_units_are_accepted(raw, unit, expected):
+    """실행 b56dd40f: '억'·'조·억'처럼 '원' 없는 배수로 적은 단위를 원화로 받는다."""
+    text = f'영업이익은 {raw}원 수준입니다.'
+    assert quote_value(raw, unit, text, text.find(raw))[:2] == ('won', expected)
+
+
+def test_scale_mismatch_still_blocks():
+    with pytest.raises(UnitProblem):
+        quote_value('3,225억', '%', '영업이익 3,225억', 5)
+    text = '(단위: 백만원)\n구분 | 당기\n차입금 | 1,121,395'
+    with pytest.raises(UnitProblem):
+        quote_value('1,121,395', '억', text, text.find('1,121,395'))
+
+
+def test_direction_word_is_split_from_quote():
+    book = FactBook(KEY)
+    evidences = {'S1': {'text': '자본은 6,122억 증가했고 부채는 1조 392억 감소했습니다.'}}
+    statements, issues = register_answer(answer(
+        quotes=[quote('q1', '자본 증감', 'change', 'S1', '6,122억 증가', '억', 'none'),
+                quote('q2', '부채 증감', 'change', 'S1', '1조 392억 감소', '억', 'decrease'),
+                quote('q3', '부채 증감', 'change', 'S1', '1조 392억 감소', '억', 'increase')],
+        statements=[{'text': '자본은 {q1|abs} 증가했고 부채는 {q2|abs} 감소했다.', 'evidence_ids': ['S1']}]),
+        evidences, book)
+    assert [(f.source_text, f.value) for f in book.facts] == [
+        ('6,122억', Decimal('612200000000')), ('1조 392억', Decimal('-1039200000000'))]
+    assert [i.code for i in issues] == ['direction_conflict']
+
+
+def test_quote_found_next_to_another_table_cell():
+    """표에서 공백으로 나뉜 이웃 숫자는 다른 숫자다. 공백을 지운 글로 경계를 보면 못 찾는다 (실행 1540927d)."""
+    from sai_research_office.facts import locate_quote
+    row = '구분 2025.12.31 2024.12.31 합 계 1,303,365 1,775,057 연결회사의'
+    assert locate_quote('1,303,365', row) == row.index('1,303,365')
+    assert locate_quote('1,775,057', row) == row.index('1,775,057')
+    assert locate_quote('1,303, 365', '합계 1,303,365 원') is not None      # 공백 차이는 계속 허용
+    assert locate_quote('1,303,365', '합계 11,303,365 원') is None          # 더 긴 숫자의 일부는 계속 막음
+    assert locate_quote('303,365', row) is None
+
+
+@pytest.mark.parametrize('source_text, unit, before', [
+    ('312,000,000', '백만원', '일반 대출 한도 USD '),
+    ('USD 312,000,000', 'USD', ''),
+    ('312백만 달러', '달러', ''),
+    ('1,000', '백만원', '$'),
+])
+def test_foreign_currency_quote_is_refused(source_text, unit, before):
+    from sai_research_office.facts import DocAnswer, FactBook, register_answer
+    text = '(단위: 백만원) 약정 ' + before + source_text + ' 등'
+    answer = DocAnswer.model_validate({'status': 'answered', 'missing': [], 'quotes': [
+        {'key': 'q1', 'label': '대출 한도', 'period': 'current', 'evidence_id': 'S1', 'source_text': source_text,
+         'unit': unit}], 'statements': [{'text': '한도는 {q1}이다.', 'evidence_ids': ['S1']}]})
+    book = FactBook(KEY_FC, [])
+    _, issues = register_answer(answer, {'S1': {'text': text, 'chunk_id': 'c'}}, book, 'stability')
+    assert [i.code for i in issues] == ['foreign_currency'] and not book.facts
+    assert '외화 값은 아직 카드로 만들 수 없습니다' in issues[0].detail
+
+
+def test_won_quote_after_currency_free_text_is_kept():
+    from sai_research_office.facts import foreign_currency
+    text = '신한은행 등과 3조 8,940억 원, USD 312,000,000의 한도'
+    assert not foreign_currency('3조 8,940억 원', '억원', text, text.index('3조'))
+    assert foreign_currency('312,000,000', '백만원', text, text.index('312,'))
+
+
+KEY_FC = '00872984_2025_consolidated_20260318001024'
+
+
+@pytest.mark.parametrize('source_text, unit, kind, value, code', [
+    ('14.7%p', '%p', 'pp', '-14.7', None),
+    ('14.7 %p', '%포인트', 'pp', '-14.7', None),
+    ('14.7%포인트', '%p', 'pp', '-14.7', None),
+    ('14.7%p', '%', None, None, 'unit_mismatch'),     # 퍼센트포인트를 %로 적으면 막는다
+    ('14.7%', '%p', None, None, 'unit_mismatch'),     # 반대도 막는다
+    ('14.7%', '%', 'pct', '-14.7', None),
+])
+def test_percentage_points_are_their_own_kind(source_text, unit, kind, value, code):
+    """부채비율 '14.7%p 감소'는 '14.70% 감소'와 뜻이 다르다 (실행 f891026b)."""
+    from sai_research_office.card_report import format_value
+    book = FactBook(KEY)
+    text = f'연결 부채비율은 전기 대비 {source_text} 감소한 144.6%입니다.'
+    _, issues = register_answer(answer(
+        quotes=[quote('q1', '부채비율 변동', 'change', 'S64', source_text, unit, 'decrease')],
+        statements=[{'text': '부채비율은 {q1|abs} 낮아졌다.', 'evidence_ids': ['S64']}]),
+        {'S64': {'text': text, 'chunk_id': 'c'}}, book, 'stability')
+    if code:
+        assert [i.code for i in issues] == [code] and not book.facts
+        return
+    assert issues == [] and book.facts[0].kind == kind and book.facts[0].value == Decimal(value)
+    if kind == 'pp':
+        assert format_value(book.facts[0], absolute=True) == '14.70%p'
+
+
+@pytest.mark.parametrize('text, quote, expected', [
+    ('2025년 지배지분 당기순이익(1,362억)과 배당금의 지급(536억)등', '(1,362억)', Decimal('136200000000')),
+    ('배당금의 지급(536억)등', '(536억)', Decimal('53600000000')),
+    ('| 당기순손실 | (1,362억) |', '(1,362억)', Decimal('-136200000000')),
+    ('당기순손실 (1,362억)', '(1,362억)', Decimal('-136200000000')),
+    ('(1,362억) 감소', '(1,362억)', Decimal('-136200000000')),
+    ('순이익△1,362억', '△1,362억', Decimal('-136200000000')),
+])
+def test_parenthesis_attached_to_word_is_a_remark_not_negative(text, quote, expected):
+    """앞 말에 붙은 괄호는 설명 괄호라 양수, 공백·표 칸·줄 시작 뒤 괄호는 회계식 음수 (실행 93c48d0c)."""
+    assert quote_value(quote, '억', text, locate_quote(quote, text))[:2] == ('won', expected)
+
+
+_SUIT = ('관련하여 49건의 소송사건에 피고로 계류 중에 있으며(소송가액: 8,947백만원), '
+         '손해배상 등과 관련하여 13의 소송사건에 원고로 계류 중에 있습니다(소송가액: 3,803백만원).')
+
+
+def test_count_without_unit_in_source_uses_declared_count_unit():
+    """원문에 '건'이 빠진 개수는 D가 적은 개수 단위로 받고, 근거에 그 사실을 남긴다 (실행 2fe9cb26)."""
+    kind, value, basis, unit = quote_value('13', '건', _SUIT, locate_quote('13', _SUIT))
+    assert (kind, value, unit) == ('count', Decimal('13'), '건') and '원문에 단위 없음' in basis
+
+
+@pytest.mark.parametrize('text, quote, unit', [
+    ('(단위: 백만원)\n| 차입금 | 1,121,395 |', '1,121,395', '건'),   # 원화 머리글이 있으면 개수로 받지 않는다
+    ('소송가액은 3,803 백만원이다', '3,803', '건'),                       # 뒤에 금액 단위
+    ('기타 13의 항목', '13', '억'),                                       # 개수 단위가 아님
+])
+def test_bare_integer_is_not_a_count_when_money_is_possible(text, quote, unit):
+    with pytest.raises(UnitProblem):
+        quote_value(quote, unit, text, locate_quote(quote, text))

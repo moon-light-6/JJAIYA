@@ -58,9 +58,14 @@ def selected_for_kind(run, selected, kind):
             elif kind == 'numeric':
                 wanted = numeric_recheck(run, key, topic) or any(pending_question(q, 'numeric') for q in previous.get('question_results', []))
             elif previous.get('question_results'):
+                from .card_collect import CARD_CODES
+                issues = run.verification.issues if run.verification else []
                 wanted = any(pending_question(q) for q in previous['question_results']) or any(
                     i.code in CORRECTION_CODES and i.location and i.target_key==key and topic in i.subtopic_ids
-                    for i in (run.verification.issues if run.verification else []))
+                    for i in issues) or any(
+                    # 카드 지적(위치 '주제.q번호')은 답 상태가 완료여도 그 질문을 다시 열게 한다 (실행 b56dd40f)
+                    i.code in CARD_CODES and i.target_key == key and (i.location or '').startswith(topic + '.q')
+                    for i in issues)
             else:
                 wanted = pending_finding(previous)
             if wanted:

@@ -52,8 +52,11 @@ def create_app(root: str | Path | None = None, *, allow_live: bool = False, serv
         return service.store.list_runs()
 
     @app.post('/api/office/runs', status_code=201)
-    async def create(body: OfficeRequest, background: BackgroundTasks):
-        """ID를 즉시 반환하고 첫 5명 회의도 진행 중 폴링할 수 있게 한다."""
+    async def create(body: OfficeRequest, background: BackgroundTasks, plan_from: str | None = None):
+        """ID를 즉시 반환하고 첫 5명 회의도 진행 중 폴링할 수 있게 한다.
+        plan_from: 짝 비교용으로 사람이 승인한 다른 실행의 계획을 복사한다(계획 회의 없음, 승인은 다시 받음)."""
+        if plan_from:
+            return await service.create(body, plan_from=plan_from)
         run = service.register_request(body)
         background.add_task(service.prepare_plan, run.run_id)
         return run

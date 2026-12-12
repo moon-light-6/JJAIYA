@@ -62,8 +62,18 @@ class RunStore:
         with self.connect() as conn:
             rows = conn.execute("SELECT state FROM runs ORDER BY rowid DESC LIMIT 100").fetchall()
         return [{"run_id": r.run_id, "status": r.status, "mode": r.request.mode,
-                 "request": r.request.request, "updated_at": r.updated_at}
-                for r in (OfficeRun.model_validate_json(row[0]) for row in rows)]
+                 "request": r.request.request, "updated_at": r.updated_at,
+                 "number_mode": r.request.number_mode, "agent_guard_enabled": r.request.agent_guard_enabled,
+                 "plan_approved": any(d.get('stage') == 'plan' and d.get('approve') for d in r.decisions.values())}
+                for r in filter(None, map(self._readable, rows))]
+
+    @staticmethod
+    def _readable(row) -> OfficeRun | None:
+        """다른 브랜치에서 만든 실행(현재 형식에 없는 필드)은 목록에서 빼고 화면 전체가 멈추지 않게 한다."""
+        try:
+            return OfficeRun.model_validate_json(row[0])
+        except ValueError:
+            return None
 
     @contextmanager
     def operation(self, run_id: str):

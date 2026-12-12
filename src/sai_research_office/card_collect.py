@@ -7,9 +7,11 @@ from typing import Callable
 from .facts import DocAnswer, Fact, FactBook, register_answer
 
 CARD_CODES = frozenset({'bare_number', 'unknown_fact', 'direction_mismatch', 'unknown_evidence', 'quote_not_in_source',
-                        'unit_unknown', 'unit_mismatch', 'quote_evidence_missing', 'quote_undeclared'})
+                        'unit_unknown', 'unit_mismatch', 'quote_evidence_missing', 'quote_undeclared',
+                        'direction_missing', 'direction_conflict', 'foreign_currency'})
 _QUESTION_LOCATION = re.compile(r'^(\w+)\.q(\d+)\b')
 GUARD_FEEDBACK = 'Agent Guard 보완 요청'
+_UNREGISTERED = re.compile(r'\{q\d+(?:\|abs)?\}')
 
 
 def register_cards(run, target_key: str, earlier_chunks: Callable[[str], list[str]] = lambda chunk_id: []) -> None:
@@ -18,8 +20,10 @@ def register_cards(run, target_key: str, earlier_chunks: Callable[[str], list[st
     - run.statements: 위치 '주제.q질문번호#문장번호', 문장 끝에 근거 [S#]
     - run.quote_issues: 위치 앞에 '주제.q질문번호'를 붙여 재시도할 질문을 찾을 수 있게 한다
     - run.answer_gaps: 질문별 상태와 찾지 못한 부분
-    질문 요약(summary)은 카드 번호가 든 문장으로 바꿔 E·회의가 읽게 한다.
+    질문 요약과 주제 요약(summary)은 카드 값이 채워진 문장으로 바꾼다. E·회의는 {q#}·{F#} 표기를 모르므로
+    사람이 읽는 값으로 준다. Python 검사는 카드 번호 문장(run.statements)을 본다.
     """
+    from .card_report import render_text
     book = FactBook(target_key, [Fact.model_validate(f) for f in run.facts.get(target_key, [])])
     evidences = {e['evidence_id']: e for e in run.evidences.get(target_key, [])}
     statements, issues, gaps = [], [], []
@@ -30,7 +34,9 @@ def register_cards(run, target_key: str, earlier_chunks: Callable[[str], list[st
                 continue
             card = question.get('card_answer')
             if not card:
-                gaps.append({'subtopic_id': topic, 'question': question['question'], 'status': 'not_found', 'missing': []})
+                # 시도 기록이 없으면 조사 횟수 한도로 열지 못한 질문이다. 찾지 못함과 구분한다.
+                status = 'not_found' if question.get('attempts') else 'not_researched'
+                gaps.append({'subtopic_id': topic, 'question': question['question'], 'status': status, 'missing': []})
                 continue
             answer = DocAnswer.model_validate(card)
             converted, found = register_answer(answer, evidences, book, topic, earlier_chunks)
@@ -48,6 +54,14 @@ def register_cards(run, target_key: str, earlier_chunks: Callable[[str], list[st
                 question['summary'] = '\n'.join(lines)
             if answer.status == 'partial' and question.get('status') == 'draft':
                 question['status'] = 'partial'
+    for finding in run.findings.get(target_key, []):
+        questions = finding.get('question_results') or []
+        for question in questions:
+            if question.get('summary'):
+                # 등록에 실패한 인용은 Python 지적으로 D에게 간다. E에게는 표기 대신 사실대로 적는다.
+                question['summary'] = _UNREGISTERED.sub('(검증되지 않은 값)', render_text(question['summary'], book))
+        if questions:   # 주제 요약은 조사 루프가 카드 변환 전 답을 이어 붙인 것이라 다시 만든다
+            finding['summary'] = '\n'.join(q['summary'] for q in questions if (q.get('summary') or '').strip())
     run.facts[target_key] = [f.model_dump(mode='json') for f in book.facts]
     run.statements[target_key] = statements
     run.quote_issues[target_key] = [i.model_dump(mode='json') for i in issues]

@@ -15,7 +15,8 @@ from sai_research_office.fact_checks import EVIDENCE_ID, EVIDENCE_REF, FACT_REF
 from sai_research_office.guard import python_owned
 
 CARD_CODES = ('bare_number', 'unknown_fact', 'direction_mismatch', 'unknown_evidence', 'quote_not_in_source',
-              'unit_unknown', 'unit_mismatch', 'quote_evidence_missing', 'quote_undeclared')
+              'unit_unknown', 'unit_mismatch', 'quote_evidence_missing', 'quote_undeclared',
+              'direction_missing', 'direction_conflict', 'foreign_currency')
 LEGACY_NUMBER_CODES = ('number_not_in_source',)
 PASSING_PROVENANCE = ('cited', 'paragraph', 'ledger', 'other_source')
 SAMPLE_SIZE = 20

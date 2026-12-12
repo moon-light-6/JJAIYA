@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
+from langchain_core.messages import SystemMessage
 from langchain_core.prompts import ChatPromptTemplate
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -97,7 +98,8 @@ class CardQuote(BaseModel):
     period: Literal["current", "prior", "change"] = Field(description="current 당기, prior 전기, change 증감")
     evidence_id: str = Field(description="숫자가 있는 근거 ID. 예: S4")
     source_text: str = Field(description="근거 원문에 적힌 글자 그대로. 예: '1,121,395', '2,754억 원'")
-    unit: str = Field(description="원문 표기 그대로의 단위. 예: '백만원', '억 원', '%', '건'")
+    unit: str = Field(description="원문 표기 그대로의 단위. 예: '백만원', '억 원', '%', '%p', '건'")
+    direction: Literal["increase", "decrease", "none"] = Field(description="증감 인용의 방향. period가 change면 increase(증가) 또는 decrease(감소), 아니면 none. 원문이 감소액을 양수로 적어도 decrease")
 
 
 class CardStatement(BaseModel):
@@ -139,6 +141,9 @@ def check_card_answer(answer: CardAnswer, available: set[str]) -> CardAnswer:
         raise ValueError("answered·partial 답에는 문장이 필요합니다.")
     if any(not s.evidence_ids for s in answer.statements):
         raise ValueError("모든 문장에 evidence_ids가 필요합니다.")
+    undirected = [q.key for q in answer.quotes if q.period == "change" and q.direction == "none"]
+    if undirected:
+        raise ValueError(f"증감 인용에는 direction(increase·decrease)이 필요합니다: {', '.join(undirected)}")
     if answer.status == "not_found":
         return answer.model_copy(update={"quotes": [], "statements": []})
     return answer
@@ -148,8 +153,9 @@ def generate_card_findings(question: str, evidences: list[dict], model, notes=()
     """카드 형식 답변. 문장에는 숫자가 없고 숫자는 원문 글자 인용으로만 낸다."""
     if not evidences:
         return CardAnswer(status="not_found", quotes=[], statements=[], missing=["관련 공시 근거"])
+    # 프롬프트 본문의 {q1}·{q1|abs}는 지시 예시다. 템플릿 변수로 읽히지 않게 메시지 객체로 넣는다.
     prompt = ChatPromptTemplate.from_messages([
-        ("system", CARDS_PROMPT_PATH.read_text(encoding="utf-8")), ("human", "{content}")])
+        SystemMessage(content=CARDS_PROMPT_PATH.read_text(encoding="utf-8")), ("human", "{content}")])
     result = (prompt | structured(model, CardAnswer)).invoke(
         {"content": card_prompt_input(question, evidences, notes, human_feedback)})
     return check_card_answer(CardAnswer.model_validate(result), {e["evidence_id"] for e in evidences})

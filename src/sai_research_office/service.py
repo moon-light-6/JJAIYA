@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import time
 from collections.abc import Callable
@@ -173,10 +174,33 @@ class OfficeService:
             await self.make_plan(run)
         return self.store.get(run_id)
 
-    async def create(self, request: OfficeRequest) -> OfficeRun:
+    async def create(self, request: OfficeRequest, plan_from: str | None = None) -> OfficeRun:
         """CLI·직접 호출은 계획까지 기다리고 API는 ID 발급과 실행을 분리할 수 있다."""
+        source = self.approved_plan(plan_from, request) if plan_from else None
         registered = self.register_request(request)
-        return await self.prepare_plan(registered.run_id)
+        if source is None:
+            return await self.prepare_plan(registered.run_id)
+        return self.copy_plan(registered.run_id, source)
+
+    def approved_plan(self, run_id: str, request: OfficeRequest) -> OfficeRun:
+        """짝 비교 실행용: 사람이 승인한 다른 실행의 계획만 복사할 수 있다. 대상은 같아야 한다."""
+        source = self.store.get(run_id)
+        if not any(d.get('stage') == 'plan' and d.get('approve') for d in source.decisions.values()):
+            raise Conflict('계획 승인이 없는 실행의 계획은 복사할 수 없습니다.')
+        if [t.key for t in source.request.targets] != [t.key for t in request.targets]:
+            raise Conflict('계획을 복사하려면 조사 대상(기업·연도·범위·공시)이 같아야 합니다.')
+        return source
+
+    def copy_plan(self, run_id: str, source: OfficeRun) -> OfficeRun:
+        """B의 계획 회의 없이 복사한 계획으로 사람 승인을 기다린다. 승인은 이 실행에서 다시 받는다."""
+        with self.store.operation(run_id) as run:
+            self.require_current_organization(run)
+            run.plans = json.loads(json.dumps(source.plans))
+            run.status = 'awaiting_plan_approval'
+            self.emit(run, 'plan_copied', actor='system', source_run_id=source.run_id)
+            self.emit(run, 'approval_requested', stage='plan', actor='A', plans=run.plans)
+            self.store.save(run)
+        return self.store.get(run_id)
 
     async def make_plan(self, run: OfficeRun):
         """전체 회의에서 제시할 계획 산출물을 생성한다."""

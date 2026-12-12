@@ -295,3 +295,71 @@ def test_approval_comment_is_not_feedback(service):
     state = run(service.create(request()))
     service.decide(state.run_id, 'plan', decision(comment='계획 승인, 진행'))
     assert service.store.get(state.run_id).feedback == []
+
+
+def test_plan_from_copies_approved_plan_for_paired_run(service):
+    """짝 비교 실행: 승인된 계획을 복사하고, 새 실행은 계획 회의 없이 사람 승인을 기다린다."""
+    source = ready(service, request(number_mode='cards'))
+    paired = run(service.create(request(number_mode='cards', agent_guard_enabled=False), plan_from=source))
+    assert paired.status == 'awaiting_plan_approval' and paired.plans == service.store.get(source).plans
+    kinds = [e['kind'] for e in service.store.events(paired.run_id)]
+    assert 'plan_copied' in kinds and 'meeting' not in kinds and paired.usage.get('calls', 0) == 0
+    with pytest.raises(Conflict):
+        run(service.advance(paired.run_id))            # 복사해도 승인은 이 실행에서 다시 받는다
+    service.decide(paired.run_id, 'plan', decision())
+    assert run(service.advance(paired.run_id)).status == 'awaiting_final_approval'
+
+
+def test_plan_from_requires_approval_and_same_target(service):
+    unapproved = run(service.create(request())).run_id
+    with pytest.raises(Conflict, match='승인'):
+        run(service.create(request(), plan_from=unapproved))
+    approved = ready(service)
+    other = request()
+    other.targets[0].fiscal_year = 2024
+    with pytest.raises(Conflict, match='대상'):
+        run(service.create(other, plan_from=approved))
+
+
+def test_api_creates_cards_run_and_copies_plan(service):
+    """화면 경로: number_mode를 받고, plan_from으로 승인된 계획을 복사한다."""
+    from fastapi.testclient import TestClient
+    client = TestClient(create_app(service=service))
+    body = request(number_mode='cards').model_dump(mode='json')
+    rid = client.post('/api/office/runs', json=body).json()['run_id']
+    assert client.get('/api/office/runs/' + rid).json()['request']['number_mode'] == 'cards'
+    assert client.post('/api/office/runs?plan_from=' + rid, json=body).status_code == 409   # 승인 전
+    client.post('/api/office/runs/' + rid + '/decisions/plan', json=decision().model_dump())
+    listed = {r['run_id']: r for r in client.get('/api/office/runs').json()}
+    assert listed[rid]['plan_approved'] is True and listed[rid]['number_mode'] == 'cards'
+    copied = client.post('/api/office/runs?plan_from=' + rid, json={**body, 'agent_guard_enabled': False})
+    assert copied.status_code == 201 and copied.json()['status'] == 'awaiting_plan_approval'
+    assert copied.json()['plans'] == client.get('/api/office/runs/' + rid).json()['plans']
+
+
+def test_list_runs_skips_runs_from_other_formats(service):
+    rid = run(service.create(request())).run_id
+    with service.store.connect() as conn:
+        conn.execute("UPDATE runs SET state=json_set(state,'$.data_status',json('{}')) WHERE id=?", (rid,))
+    run(service.create(request()))
+    assert len(service.store.list_runs()) == 1
+
+
+def test_cards_mode_gives_e_display_rules_at_both_guards(service, monkeypatch):
+    """cards 경로: E는 Guard ②·③ 모두 표기 규칙과 카드 표를 받고 해시 ID 장부는 받지 않는다.
+    Guard ③ 본문에는 카드 번호가 남지 않는다 (실행 46c85555, b88eec8c)."""
+    from sai_research_office.agents import AgentRuntime
+    from sai_research_office.card_report import DISPLAY_RULES
+    seen = {}
+    async def review(self, aid, phase, material):
+        seen.setdefault(phase, material)
+        return {'speech': '합성 검토', 'issues': [], 'questions': [], 'evidence_ids': []}
+    monkeypatch.setattr(AgentRuntime, 'review', review)
+    state = run(service.advance(ready(service, request(number_mode='cards'))))
+    assert state.status == 'awaiting_final_approval', state.error
+    key = state.request.targets[0].key
+    for phase in ('guard_collection', 'guard_report'):
+        assert seen[phase]['display_rules'] == DISPLAY_RULES and 'fact_ledger' not in seen[phase]
+        assert seen[phase]['fact_cards'][key][0]['raw']
+    assert '{F' not in seen['guard_report']['drafts'][key] and '#### 한계' in seen['guard_report']['drafts'][key]
+    assert '4,717억' in DISPLAY_RULES                      # 원문 반올림과 계산 카드 절사의 차이를 알려 준다

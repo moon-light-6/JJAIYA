@@ -306,7 +306,11 @@ def run_research_loop(
     graph.add_node("search", search_node)
     graph.add_node("evaluate", evaluate_node)
     graph.add_node("findings", findings_node)
-    graph.add_edge(START, "search")
+    # 카드 지적 재답변: 이전 평가가 근거 충분이면 검색 없이 그 근거로 답만 다시 만든다(지적은 답의 표기 문제).
+    reanswer = bool((answer_options or {}).get("reanswer")) and bool(
+        ((previous_result or {}).get("evaluation") or {}).get("sufficient"))
+    graph.add_conditional_edges(START, lambda state: "findings" if reanswer else "search",
+                                {"findings": "findings", "search": "search"})
     graph.add_edge("search", "evaluate")
     graph.add_conditional_edges(
         "evaluate",
@@ -330,6 +334,9 @@ def run_research_loop(
         initial_state.update(evidences=old_evidences,
             queries=list(previous_result.get("queries", [])),
             history=list(previous_result.get("history", [])), evaluation=previous_result.get("evaluation"))
+    if reanswer:
+        initial_state["stop_reason"] = "sufficient_evidence"
+        report_progress(progress, "검증 지적 반영 · 이전 근거로 답변만 다시 생성합니다.")
     state = graph.compile().invoke(initial_state, {"recursion_limit": 2 * max_rounds + 5})
     report_progress(progress, f"조사 종료 · {state['stop_reason']} · 검색 {state['rounds']}회 · "
                     f"LLM 호출 {state['llm_calls']}회 · 누적 근거 {len(state['evidences'])}개")
