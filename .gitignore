@@ -17,6 +17,8 @@ __pycache__/
 !/data/runs/
 /data/*/*
 !/data/*/.gitkeep
+# 실행 기록 공유는 DB 대신 실행마다 JSON 파일로 (cli export-runs)
+!/data/office_export/*.json
 .DS_Store
 
 # 검색 평가 결과 제외
