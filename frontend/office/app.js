@@ -812,6 +812,10 @@ function appendActivityAgent(parent, id, department, isLeader, isHuman, events, 
 
 function renderGuardSummary(run, events) {
   const container = $('activity-guard-summary');
+  container.setAttribute('role', 'button');
+  container.setAttribute('tabindex', '0');
+  container.setAttribute('aria-label', 'Hybrid Agent Guard 상세 검증 열기');
+  container.setAttribute('title', '상세 검증 보기');
   container.replaceChildren();
   const records = guardRecordsForView(run, events);
   const latest = records.at(-1);
@@ -1237,6 +1241,7 @@ function renderActivity(run) {
   $('activity-mode').textContent = replayMode ? '기록 재생 · 실제 실행 아님' : run.request?.mode === 'mock' ? 'Mock 실행' : run.status === 'awaiting_final_approval' ? '저장된 실행 기록' : terminalStatuses.has(run.status) ? '저장된 실행 기록' : '실시간 실행';
   $('activity-caption').textContent = replayMode ? '저장된 이벤트를 순서대로 재생하고 있습니다. 실제 실행은 다시 호출되지 않습니다.' : '활성화와 메시지는 서버에 저장된 이벤트를 기준으로 표시합니다.';
   renderGuardSummary(run, events);
+  renderGuardDetails(run, events);
   renderVerificationPoints(run, events, currentGroup);
   const activeNames = currentEvent ? [...new Set(eventAgentIds(currentEvent))].map(id => agentNames[id] || id) : [];
   const footer = $('activity-footer');
@@ -1270,6 +1275,289 @@ function detailRecord(title, meta, body, payload) {
   return card;
 }
 
+function guardChecksForView(run, events) {
+  if (replayMode) return events.filter(event => event.kind === 'guard_checked');
+  return run.guard_history?.length ? run.guard_history : events.filter(event => event.kind === 'guard_checked');
+}
+
+function guardStatusLabel(passed, exists = true) {
+  if (!exists) return '기록 없음';
+  if (passed === true) return '통과';
+  if (passed === false) return '실패';
+  return '미실행';
+}
+
+function guardResultLabel(result, exists = true) {
+  if (!exists || !result) return exists ? '기록 없음' : '기록 없음';
+  if (result.passed === false) return '실패';
+  if (result.passed === true && result.issues?.some(issue => issue.severity === 'warning')) return '경고';
+  return guardStatusLabel(result.passed);
+}
+
+function guardLlmStatus(llm) {
+  if (!llm) return '기록 없음';
+  if (llm.enabled === false) return '비활성화';
+  if (llm.executed !== true) return '미실행';
+  return guardResultLabel(llm);
+}
+
+function guardStageLabel(stage) {
+  return ({plan: '계획', collection: '자료 수집', report: '보고서'})[stage] || stage || '단계 기록 없음';
+}
+
+function guardIssueRows(check) {
+  return [
+    ...(check.python?.issues || []).map(issue => ({issue, source: 'Python', check})),
+    ...(check.llm?.issues || check.llm?.review?.issues || []).map(issue => ({issue, source: 'E 독립 LLM', check})),
+  ];
+}
+
+function guardIssueSignature(issue) {
+  return [issue.code, issue.severity, issue.category, issue.target_key, issue.location, issue.detail].join('|');
+}
+
+function appendGuardDisclosure(parent, title, value) {
+  if (value === undefined || value === null || value === '') return;
+  const disclosure = document.createElement('details');
+  disclosure.className = 'guard-disclosure';
+  disclosure.append(createText('summary', '', title));
+  disclosure.append(createText('pre', 'guard-raw-payload', typeof value === 'string' ? value : JSON.stringify(value, null, 2)));
+  parent.append(disclosure);
+}
+
+function appendGuardIssue(parent, issue, source, check) {
+  const severity = issue.severity || '';
+  const card = createText('article', 'guard-issue-card' + (severity === 'blocking' ? ' is-failed' : severity === 'warning' ? ' is-warning' : ''), '');
+  card.append(createText('strong', '', [issue.id || issue.code || '검증 이슈', source, guardStageLabel(check?.stage)].filter(Boolean).join(' · ')));
+  const relatedAgents = [...new Set([...(issue.agent_ids || []), issue.agent_id].filter(Boolean))].map(id => agentNames[id] || id);
+  const meta = [severity === 'blocking' ? '차단' : severity === 'warning' ? '경고' : severity, issue.category, issue.subject, issue.target_key, relatedAgents.length && '관련 에이전트 ' + relatedAgents.join(', '),
+    issue.location, issue.subtopic_ids?.length && '주제 ' + issue.subtopic_ids.join(', ')].filter(Boolean).join(' · ');
+  if (meta) card.append(createText('p', 'guard-issue-meta', meta));
+  card.append(createText('p', 'guard-issue-detail', issue.detail || '상세 설명이 저장되지 않았습니다.'));
+  const evidence = [issue.evidence_ids, issue.related_evidence_ids].flatMap(value => Array.isArray(value) ? value : []).filter(Boolean);
+  if (evidence.length) card.append(createText('p', 'guard-issue-meta', '근거 ID · ' + [...new Set(evidence)].join(', ')));
+  appendGuardDisclosure(card, '저장된 이슈 데이터 보기', issue);
+  parent.append(card);
+}
+
+function guardComparison(check) {
+  const python = check.python;
+  const llm = check.llm;
+  const available = typeof python?.passed === 'boolean' && llm?.executed === true && typeof llm.passed === 'boolean';
+  const pythonIssues = (python?.issues || []).map(issue => [issue.code, issue.detail].filter(Boolean).join(': '));
+  const llmIssues = (llm?.issues || llm?.review?.issues || []).map(issue => [issue.code, issue.detail].filter(Boolean).join(': '));
+  return {
+    available,
+    verdict: available ? python.passed === llm.passed ? '상태 일치' : '상태 불일치' : '비교 불가 · 결과 부족',
+    pythonState: python ? guardResultLabel(python) : '기록 없음',
+    llmState: guardLlmStatus(llm),
+    pythonIssues: python?.issues ? pythonIssues.join('\n') || '저장된 Python 이슈 없음' : 'Python 이슈 정보 없음',
+    llmIssues: llm?.issues ? llmIssues.join('\n') || '저장된 E 이슈 없음' : 'E 이슈 정보 없음',
+    opinion: llm?.review?.speech || llm?.review?.review || llm?.review?.summary || '검토 의견이 저장되지 않았습니다.',
+    target: [guardStageLabel(check.stage), check.artifact ? Object.keys(check.artifact).join(', ') : ''].filter(Boolean).join(' · '),
+  };
+}
+
+function appendGuardComparison(parent, check) {
+  const comparison = guardComparison(check);
+  const section = createText('section', 'guard-comparison', '');
+  section.append(createText('h5', '', 'Python · E 결과 비교'));
+  section.append(createText('p', 'guard-comparison-verdict' + (comparison.available ? comparison.verdict === '상태 일치' ? ' is-passed' : ' is-warning' : ''), comparison.verdict));
+  const table = document.createElement('table');
+  table.className = 'guard-comparison-table';
+  const head = document.createElement('thead');
+  const header = document.createElement('tr');
+  for (const label of ['비교 항목', 'Python', 'E 독립 LLM']) header.append(createText('th', '', label));
+  head.append(header);
+  const body = document.createElement('tbody');
+  for (const values of [
+    ['검증 상태', comparison.pythonState, comparison.llmState],
+    ['검증 대상', comparison.target || '기록 없음', comparison.target || '기록 없음'],
+    ['발견한 문제', comparison.pythonIssues, comparison.llmIssues],
+    ['검토 의견', 'Python 규칙 판정', comparison.opinion],
+  ]) {
+    const row = document.createElement('tr');
+    row.append(createText('th', '', values[0]));
+    row.append(createText('td', '', values[1]));
+    row.append(createText('td', '', values[2]));
+    body.append(row);
+  }
+  table.append(head, body);
+  section.append(table);
+  parent.append(section);
+}
+
+function appendGuardCheck(parent, check, index) {
+  const card = createText('article', 'guard-check-card', '');
+  const title = createText('div', 'guard-check-heading', '');
+  const headingCopy = createText('div', '', '');
+  const attempt = check.attempt || index + 1;
+  const metadata = [check.checked_at || check.created_at ? formatUpdatedAt(check.checked_at || check.created_at) : '검증 시각 기록 없음',
+    check.revision && '수정 회차 ' + check.revision, check.round !== undefined && '조사 라운드 ' + check.round,
+    check.mode && (check.mode === 'mock' ? 'Mock' : 'Live')].filter(Boolean).join(' · ');
+  headingCopy.append(createText('h4', '', '검증 회차 ' + attempt + ' · ' + guardStageLabel(check.stage)), createText('p', '', metadata));
+  title.append(headingCopy, createText('span', 'guard-state-chip' + (check.passed === true ? ' is-passed' : check.passed === false ? ' is-failed' : ''), check.passed === undefined ? '전체 판정 기록 없음' : check.passed ? '전체 통과' : '전체 실패'));
+  card.append(title);
+
+  const columns = createText('div', 'guard-check-columns', '');
+  const pythonPanel = createText('section', 'guard-result-panel guard-python', '');
+  const python = check.python;
+  pythonPanel.append(createText('h5', '', 'Python 검증'), createText('span', 'guard-state-chip' + (python?.passed === false ? ' is-failed' : python?.passed === true ? python.issues?.some(issue => issue.severity === 'warning') ? ' is-warning' : ' is-passed' : ''), guardResultLabel(python, Boolean(python))));
+  pythonPanel.append(createText('p', 'guard-result-meta', '검사 대상 · ' + (check.artifact ? Object.keys(check.artifact).join(', ') : guardStageLabel(check.stage))));
+  const rules = python?.rules || python?.rule_names || python?.checks;
+  pythonPanel.append(createText('p', 'guard-result-meta', '검증 규칙 · ' + (rules ? Array.isArray(rules) ? rules.join(', ') : String(rules) : '세부 규칙 목록 미저장')));
+  if (python?.issues?.length) {
+    pythonPanel.append(createText('h6', '', 'Python 발견 항목'));
+    for (const issue of python.issues) appendGuardIssue(pythonPanel, issue, 'Python', check);
+  } else if (python?.passed === true) pythonPanel.append(createText('p', 'guard-empty-inline', '저장된 Python 이슈가 없습니다.'));
+  else pythonPanel.append(createText('p', 'guard-empty-inline', python ? '실패 사유 정보가 저장되지 않았습니다.' : 'Python 결과 기록 없음'));
+  if (check.artifact_sha256) pythonPanel.append(createText('p', 'guard-result-meta', '산출물 SHA-256 · ' + check.artifact_sha256));
+  if (check.artifact) appendGuardDisclosure(pythonPanel, '검사에 사용된 저장 산출물 보기', check.artifact);
+
+  const llmPanel = createText('section', 'guard-result-panel guard-llm', '');
+  const llm = check.llm;
+  llmPanel.append(createText('h5', '', 'E 독립 LLM 검토'), createText('span', 'guard-state-chip' + (llm?.executed && llm.passed === false ? ' is-failed' : llm?.executed && llm.passed === true ? (llm.issues || llm.review?.issues || []).some(issue => issue.severity === 'warning') ? ' is-warning' : ' is-passed' : ''), guardLlmStatus(llm)));
+  llmPanel.append(createText('p', 'guard-result-meta', '검토자 · ' + (llm?.reviewer ? agentNames[llm.reviewer] || llm.reviewer : '기록 없음')));
+  llmPanel.append(createText('p', 'guard-result-meta', '검토 대상 · ' + (llm?.review_scope || guardStageLabel(check.stage))));
+  if (llm?.origin) llmPanel.append(createText('p', 'guard-result-meta', '검토 출처 · ' + llm.origin));
+  const review = llm?.review;
+  if (typeof review === 'string' && review) llmPanel.append(createText('p', 'guard-review-opinion', review));
+  else if (review?.speech || review?.review || review?.summary) llmPanel.append(createText('p', 'guard-review-opinion', review.speech || review.review || review.summary));
+  else if (llm?.executed) llmPanel.append(createText('p', 'guard-empty-inline', '검토 의견이 별도 문장으로 저장되지 않았습니다.'));
+  const llmIssues = llm?.issues || review?.issues || [];
+  if (llmIssues.length) {
+    llmPanel.append(createText('h6', '', 'E 발견 항목'));
+    for (const issue of llmIssues) appendGuardIssue(llmPanel, issue, 'E 독립 LLM', check);
+  } else if (llm?.executed) llmPanel.append(createText('p', 'guard-empty-inline', '저장된 E 검토 이슈가 없습니다.'));
+  if (review?.questions?.length) llmPanel.append(createText('p', 'guard-result-meta', '검토 질문 · ' + review.questions.map(question => question.text || JSON.stringify(question)).join(' / ')));
+  if (review?.evidence_ids?.length) llmPanel.append(createText('p', 'guard-result-meta', '검토 근거 ID · ' + review.evidence_ids.join(', ')));
+  if (review) appendGuardDisclosure(llmPanel, 'E 검토 원문 데이터 보기', review);
+  if (llm?.enabled === false) llmPanel.append(createText('p', 'guard-empty-inline', '요청 설정에서 E LLM 검토가 비활성화되어 있습니다.'));
+  else if (!llm) llmPanel.append(createText('p', 'guard-empty-inline', 'E 독립 검토 결과 기록 없음'));
+  columns.append(pythonPanel, llmPanel);
+  card.append(columns);
+  appendGuardComparison(card, check);
+  parent.append(card);
+}
+
+function guardRecoveryEvents(events) {
+  const timeline = [];
+  const recoveryKinds = /^(task_started|task_completed|agent_task_started|agent_task_completed|agent_turn_started|agent_turn_completed|agent_message|research_requested|meeting_started|meeting_completed)$/;
+  let recoveryStage = '';
+  for (const event of events) {
+    if (event.kind === 'guard_checked') timeline.push(event);
+    if (event.kind === 'guard_rollback') { timeline.push(event); recoveryStage = event.stage || ''; continue; }
+    if (event.kind === 'guard_exhausted') { timeline.push(event); recoveryStage = ''; continue; }
+    if (recoveryStage && event.kind === 'guard_checked' && event.stage === recoveryStage) { recoveryStage = ''; continue; }
+    if (recoveryStage && recoveryKinds.test(event.kind || '')) timeline.push(event);
+  }
+  return timeline;
+}
+
+function renderGuardDetails(run, events) {
+  const container = $('verification-records');
+  container.replaceChildren(createText('h3', 'guard-screen-title', 'Hybrid Agent Guard · 상세 검증'));
+  const checks = guardChecksForView(run, events);
+  const recovery = guardRecoveryEvents(events);
+  const hasCurrentIssues = !replayMode && Boolean(run.verification?.issues?.length);
+  const legacyHistory = replayMode ? [] : run.verification_history || [];
+  if (!checks.length && !legacyHistory.length && !hasCurrentIssues) {
+    container.append(createText('p', 'report-empty', '검증 기록 없음 · guard_history, guard_checked 또는 현재 검증 결과가 아직 저장되지 않았습니다.'));
+    return;
+  }
+
+  const units = checks.flatMap(check => [
+    ...(check.python ? [{passed: check.python.passed}] : []),
+    ...(check.llm?.executed === true ? [{passed: check.llm.passed}] : []),
+  ]);
+  const issueRows = checks.flatMap(guardIssueRows);
+  const hasIssueLists = checks.some(check => Array.isArray(check.python?.issues) || Array.isArray(check.llm?.issues));
+  const warningCount = issueRows.filter(row => row.issue.severity === 'warning').length;
+  const failCount = units.filter(unit => unit.passed === false).length;
+  const passCount = units.filter(unit => unit.passed === true).length;
+  const currentIssueCount = hasCurrentIssues ? run.verification.issues.length : 0;
+  const latestCheck = checks.at(-1);
+  const latestGuardEvent = [...events].reverse().find(event => ['guard_checked', 'guard_rollback', 'guard_exhausted'].includes(event.kind));
+  let currentStatus = latestGuardEvent?.kind === 'guard_rollback' ? '보완 요청' : latestGuardEvent?.kind === 'guard_exhausted' ? '재시도 한도 초과' :
+    latestGuardEvent?.kind === 'guard_checked' ? latestGuardEvent.passed === true ? '통과' : latestGuardEvent.passed === false ? '실패' : '판정 미기록' :
+    latestCheck ? latestCheck.passed === true ? '통과' : latestCheck.passed === false ? '실패' : '판정 미기록' : '검증 기록 없음';
+
+  const overview = createText('section', 'guard-overview', '');
+  overview.append(createText('h4', '', '전체 검증 현황'));
+  const metrics = createText('div', 'guard-metrics', '');
+  const addMetric = (label, value, tone = '') => {
+    const item = createText('article', 'guard-metric' + (tone ? ' ' + tone : ''), '');
+    item.append(createText('span', '', label), createText('strong', '', value));
+    metrics.append(item);
+  };
+  addMetric('현재 상태', currentStatus, currentStatus === '통과' ? 'is-passed' : currentStatus === '실패' || currentStatus === '재시도 한도 초과' ? 'is-failed' : 'is-warning');
+  addMetric('Python 검증', latestCheck?.python ? guardResultLabel(latestCheck.python) : '기록 없음', latestCheck?.python?.passed === false ? 'is-failed' : latestCheck?.python?.passed === true ? latestCheck.python.issues?.some(issue => issue.severity === 'warning') ? 'is-warning' : 'is-passed' : '');
+  addMetric('E 독립 LLM', latestCheck?.llm ? guardLlmStatus(latestCheck.llm) : '기록 없음', latestCheck?.llm?.executed && latestCheck.llm.passed === false ? 'is-failed' : latestCheck?.llm?.executed && latestCheck.llm.passed === true ? (latestCheck.llm.issues || latestCheck.llm.review?.issues || []).some(issue => issue.severity === 'warning') ? 'is-warning' : 'is-passed' : '');
+  addMetric('검증 기록', String(checks.length));
+  if (units.length) {
+    addMetric('검증 실행', String(units.length));
+    addMetric('통과', String(passCount), 'is-passed');
+    addMetric('실패', String(failCount), failCount ? 'is-failed' : '');
+  }
+  if (hasIssueLists || hasCurrentIssues) {
+    const openWarningCount = hasCurrentIssues ? run.verification.issues.filter(issue => issue.severity === 'warning').length : 0;
+    addMetric('경고·보완 항목', String(warningCount + openWarningCount), warningCount || openWarningCount ? 'is-warning' : '');
+    if (hasCurrentIssues) addMetric('현재 검증 이슈', String(currentIssueCount), currentIssueCount ? 'is-warning' : '');
+  }
+  overview.append(metrics);
+  container.append(overview);
+
+  if (checks.length) {
+    const section = createText('section', 'guard-checks-section', '');
+    section.append(createText('h4', '', 'Python 및 E 검증 상세'));
+    checks.forEach((check, index) => appendGuardCheck(section, check, index));
+    container.append(section);
+  } else if (legacyHistory.length) {
+    const legacy = createText('section', 'guard-checks-section', '');
+    legacy.append(createText('h4', '', '기존 검증 이력'));
+    for (const record of legacyHistory) {
+      const card = createText('article', 'guard-check-card', '');
+      card.append(createText('h4', '', guardStageLabel(record.stage) + ' · 검증 주체별 결과 기록 없음'));
+      if (record.details?.guard_llm?.speech) card.append(createText('p', 'guard-review-opinion', record.details.guard_llm.speech));
+      if (record.issues?.length) for (const issue of record.issues) appendGuardIssue(card, issue, '담당 미분류 검증 이력', record);
+      appendGuardDisclosure(card, '저장된 검증 이력 데이터 보기', record);
+      legacy.append(card);
+    }
+    container.append(legacy);
+  }
+
+  const allIssues = [...issueRows];
+  if (hasCurrentIssues) for (const issue of run.verification.issues) {
+    if (!allIssues.some(row => guardIssueSignature(row.issue) === guardIssueSignature(issue))) allIssues.push({issue, source: '현재 검증 상태', check: latestCheck});
+  }
+  const issueSection = createText('section', 'guard-issues-section', '');
+  const issueCountKnown = hasIssueLists || hasCurrentIssues;
+  issueSection.append(createText('h4', '', '오류 및 보완 항목' + (issueCountKnown ? ' · ' + allIssues.length + '건' : ' · 항목 수 기록 없음')));
+  if (!allIssues.length) issueSection.append(createText('p', 'report-empty', issueCountKnown ? '저장된 검증 이슈가 없습니다.' : '검증 이슈의 항목별 데이터가 저장되지 않았습니다.'));
+  for (const row of allIssues) appendGuardIssue(issueSection, row.issue, row.source, row.check);
+  container.append(issueSection);
+
+  const recoverySection = createText('section', 'guard-recovery-section', '');
+  recoverySection.append(createText('h4', '', '오류 처리 및 재검증 이력'));
+  const retryCount = replayMode ? events.filter(event => event.kind === 'guard_rollback').length : Object.values(run.guard_retries || {}).reduce((sum, count) => sum + (Number(count) || 0), 0);
+  recoverySection.append(createText('p', 'guard-retry-summary', replayMode ? '기록 재생 · 현재 위치까지 보완 요청 ' + retryCount + '건' : Object.keys(run.guard_retries || {}).length ? '저장된 재시도 횟수 · ' + retryCount : '저장된 Guard 재시도 정보 없음'));
+  if (!recovery.length) recoverySection.append(createText('p', 'report-empty', '저장된 실패·보완·재검증 이벤트가 없습니다.'));
+  else {
+    const timeline = createText('ol', 'guard-recovery-timeline', '');
+    for (const event of recovery) {
+      const failed = event.kind === 'guard_checked' && event.passed === false || event.kind === 'guard_exhausted';
+      const item = createText('li', 'guard-recovery-item' + (failed ? ' is-failed' : event.kind === 'guard_rollback' ? ' is-warning' : event.kind === 'guard_checked' && event.passed === true ? ' is-passed' : ''), '');
+      const participants = eventAgentIds(event).map(id => agentNames[id] || id);
+      item.append(createText('time', '', eventTime(event)));
+      item.append(createText('strong', '', [event.seq && '#' + event.seq, eventLabels[event.kind] || event.kind, guardStageLabel(event.stage), event.attempt && '시도 ' + event.attempt].filter(Boolean).join(' · ')));
+      item.append(createText('p', '', [participants.length && participants.join(' → '), eventSpeech(event)].filter(Boolean).join(' · ') || '이벤트 설명 정보 없음'));
+      timeline.append(item);
+    }
+    recoverySection.append(timeline);
+  }
+  container.append(recoverySection);
+}
+
 function renderDetailedData(run) {
   const meetings = $('meeting-records');
   meetings.replaceChildren(createText('h4', '', '저장된 회의 transcript'));
@@ -1287,24 +1575,7 @@ function renderDetailedData(run) {
     meetings.append(card);
   }
 
-  const verification = $('verification-records');
-  verification.replaceChildren(createText('h4', '', 'Python 및 독립 검증 기록'));
-  const guardHistory = run.guard_history || [];
-  const guardEvents = runEvents.filter(event => event.kind === 'guard_checked');
-  const checks = guardHistory.length ? guardHistory : guardEvents;
-  if (!checks.length) verification.append(createText('p', 'report-empty', '저장된 guard_history 또는 guard_checked 이벤트가 없습니다.'));
-  for (const check of checks) {
-    const python = check.python;
-    const llm = check.llm;
-    const meta = [check.stage, check.checked_at && formatUpdatedAt(check.checked_at), check.attempt && '시도 ' + check.attempt, check.passed !== undefined && (check.passed ? '전체 통과' : '전체 이슈')].filter(Boolean).join(' · ');
-    const card = createText('article', 'detail-record', '');
-    card.append(createText('strong', '', '검증 기록' + (meta ? ' · ' + meta : '')));
-    card.append(createText('p', '', 'Python 검증 · ' + (python ? (python.passed ? '통과' : '이슈') + (python.issues?.length ? ' · ' + python.issues.map(issue => issue.detail || issue.code || JSON.stringify(issue)).join(' / ') : '') : '기록 없음')));
-    card.append(createText('p', '', 'E 독립 LLM 검토 · ' + (llm?.executed ? (llm.passed ? '통과' : '이슈') + (llm.review ? ' · ' + llm.review : '') : '실행 기록 없음')));
-    if (check.artifact_sha256) card.append(createText('p', '', '산출물 SHA-256 · ' + check.artifact_sha256));
-    verification.append(card);
-  }
-  for (const issue of run.verification?.issues || []) verification.append(detailRecord('검증 이슈 · ' + (issue.code || '코드 정보 없음'), [issue.severity, issue.target_key, issue.location].filter(Boolean).join(' · '), issue.detail || '', issue));
+  renderGuardDetails(run, replayEvents());
 
   const errors = $('error-records');
   errors.replaceChildren(createText('h4', '', '오류 및 복구 기록'));
@@ -1739,6 +2010,13 @@ $('reject-plan').addEventListener('click', () => submitPlanDecision(false));
 $('resume-run').addEventListener('click', resumeApprovedPlan);
 $('recheck-plan-status').addEventListener('click', recheckPlanStatus);
 $('view-run-details').addEventListener('click', () => showRunDetails('organization'));
+$('activity-guard-summary').addEventListener('click', () => showRunDetails('verification'));
+$('activity-guard-summary').addEventListener('keydown', event => {
+  if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault();
+    showRunDetails('verification');
+  }
+});
 $('return-to-activity').addEventListener('click', returnToActivity);
 $('review-final-button').addEventListener('click', () => openFinalReport(false));
 $('view-final-report').addEventListener('click', () => openFinalReport(true));

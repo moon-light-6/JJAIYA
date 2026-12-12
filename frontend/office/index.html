@@ -678,6 +678,54 @@
     #app-shell.is-running .activity-guard-summary span { padding: 0; color: #aaa9a2; background: transparent; font-size: 9px; text-align: left; }
     #app-shell.is-running .activity-guard-summary span.is-error { color: #ff8a80; }
     #app-shell.is-running .activity-guard-summary span.is-passed { color: #a9ddb8; }
+    #app-shell.is-running .activity-guard-summary[role="button"] { cursor: pointer; }
+    #app-shell.is-running .activity-guard-summary[role="button"]:focus-visible { outline: 2px solid #f2cb2e; outline-offset: 2px; }
+    #app-shell.is-running .guard-screen-title { margin: 0 0 16px; color: #f1d45b; font-size: 20px; }
+    #app-shell.is-running .guard-overview, #app-shell.is-running .guard-checks-section, #app-shell.is-running .guard-issues-section, #app-shell.is-running .guard-recovery-section { display: grid; gap: 10px; margin: 0 0 18px; }
+    #app-shell.is-running .guard-overview h4, #app-shell.is-running .guard-checks-section > h4, #app-shell.is-running .guard-issues-section > h4, #app-shell.is-running .guard-recovery-section > h4 { margin: 0; color: #e2d28c; font-size: 14px; }
+    #app-shell.is-running .guard-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
+    #app-shell.is-running .guard-metric { display: grid; gap: 7px; min-width: 0; padding: 12px; border: 1px solid rgba(255,255,255,.1); border-radius: 9px; background: linear-gradient(145deg, rgba(255,255,255,.055), rgba(0,0,0,.13)); }
+    #app-shell.is-running .guard-metric span, #app-shell.is-running .guard-result-meta, #app-shell.is-running .guard-issue-meta { color: #aaa9a2; font-size: 11px; }
+    #app-shell.is-running .guard-metric strong { color: #e6e4dd; font-size: 15px; overflow-wrap: anywhere; }
+    #app-shell.is-running .guard-metric.is-passed strong, #app-shell.is-running .guard-state-chip.is-passed { color: #a9ddb8; }
+    #app-shell.is-running .guard-metric.is-failed strong, #app-shell.is-running .guard-state-chip.is-failed { color: #ff8a80; }
+    #app-shell.is-running .guard-metric.is-warning strong, #app-shell.is-running .guard-state-chip.is-warning { color: #f2cb2e; }
+    #app-shell.is-running .guard-check-card { display: grid; gap: 12px; padding: 14px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; background: rgba(255,255,255,.035); }
+    #app-shell.is-running .guard-check-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+    #app-shell.is-running .guard-check-heading h4, #app-shell.is-running .guard-result-panel h5, #app-shell.is-running .guard-comparison h5 { margin: 0 0 5px; color: #e4d47d; font-size: 13px; }
+    #app-shell.is-running .guard-check-heading p, #app-shell.is-running .guard-result-panel p, #app-shell.is-running .guard-comparison p { margin: 3px 0; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-shell.is-running .guard-check-heading p { color: #99978f; font-size: 10px; }
+    #app-shell.is-running .guard-state-chip { flex: none; padding: 5px 8px; border: 1px solid rgba(255,255,255,.13); border-radius: 20px; color: #bcbab2; font-size: 10px; }
+    #app-shell.is-running .guard-check-columns { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; }
+    #app-shell.is-running .guard-result-panel { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 12px; border: 1px solid rgba(255,255,255,.09); border-radius: 8px; background: rgba(0,0,0,.17); }
+    #app-shell.is-running .guard-python { border-top: 2px solid rgba(119,190,139,.65); }
+    #app-shell.is-running .guard-llm { border-top: 2px solid rgba(242,203,46,.65); }
+    #app-shell.is-running .guard-review-opinion { color: #e1dfd8; font-size: 12px; }
+    #app-shell.is-running .guard-empty-inline { margin: 2px 0; color: #96948c; font-size: 11px; }
+    #app-shell.is-running .guard-issue-card { padding: 9px; border: 1px solid rgba(255,255,255,.09); border-left: 3px solid rgba(242,203,46,.7); border-radius: 6px; background: rgba(255,255,255,.025); }
+    #app-shell.is-running .guard-issue-card.is-failed { border-left-color: #ff7168; }
+    #app-shell.is-running .guard-issue-card.is-warning { border-left-color: #f2cb2e; }
+    #app-shell.is-running .guard-issue-card > strong { color: #e4e1d8; font-size: 11px; }
+    #app-shell.is-running .guard-issue-detail { margin: 5px 0; color: #c7c5bd; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-shell.is-running .guard-comparison { display: grid; gap: 7px; }
+    #app-shell.is-running .guard-comparison-verdict { color: #f2cb2e; font-size: 11px; }
+    #app-shell.is-running .guard-comparison-verdict.is-passed { color: #a9ddb8; }
+    #app-shell.is-running .guard-comparison-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+    #app-shell.is-running .guard-comparison-table th, #app-shell.is-running .guard-comparison-table td { padding: 7px; border: 1px solid rgba(255,255,255,.1); color: #c9c7c0; font-size: 10px; text-align: left; vertical-align: top; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-shell.is-running .guard-comparison-table thead th { color: #e4d47d; background: rgba(255,255,255,.035); }
+    #app-shell.is-running .guard-disclosure { color: #cfcdC5; font-size: 10px; }
+    #app-shell.is-running .guard-disclosure summary { cursor: pointer; color: #d6c15a; }
+    #app-shell.is-running .guard-raw-payload { max-height: 300px; overflow: auto; padding: 9px; border-radius: 6px; color: #c9c7c0; background: rgba(0,0,0,.23); font: 10px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #app-shell.is-running .guard-retry-summary { margin: 0; color: #aaa9a2; font-size: 11px; }
+    #app-shell.is-running .guard-recovery-timeline { display: grid; gap: 8px; margin: 0; padding: 0 0 0 20px; }
+    #app-shell.is-running .guard-recovery-item { padding: 9px 11px; border: 1px solid rgba(255,255,255,.09); border-left: 2px solid rgba(255,255,255,.22); border-radius: 6px; background: rgba(255,255,255,.025); }
+    #app-shell.is-running .guard-recovery-item.is-failed { border-left-color: #ff7168; }
+    #app-shell.is-running .guard-recovery-item.is-warning { border-left-color: #f2cb2e; }
+    #app-shell.is-running .guard-recovery-item.is-passed { border-left-color: #78be8b; }
+    #app-shell.is-running .guard-recovery-item time { display: block; margin-bottom: 4px; color: #8f8d85; font-size: 9px; }
+    #app-shell.is-running .guard-recovery-item strong { color: #e1dfd8; font-size: 11px; }
+    #app-shell.is-running .guard-recovery-item p { margin: 4px 0 0; color: #bcbab2; font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media (max-width: 760px) { #app-shell.is-running .guard-check-columns { grid-template-columns: minmax(0,1fr); } #app-shell.is-running .guard-comparison-table th, #app-shell.is-running .guard-comparison-table td { padding: 5px; font-size: 9px; } }
     #app-shell.is-running .execution-history { min-width: 0; }
     #app-shell.is-running .activity-log-filters { display: flex; flex-wrap: wrap; gap: 4px; }
     #app-shell.is-running .activity-log-filter { min-height: 25px; padding: 0 8px; border: 1px solid rgba(255,255,255,.11); border-radius: 999px; color: #aaa9a2; background: rgba(255,255,255,.04); font: inherit; font-size: 9px; }
@@ -943,6 +991,6 @@
       </section>
     </main>
   </div>
-  <script src="/office.js?v=20261212-agent-detail"></script>
+  <script src="/office.js?v=20261212-guard-detail"></script>
 </body>
 </html>

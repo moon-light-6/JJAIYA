@@ -654,7 +654,9 @@ test('detail tabs render saved meetings, Python and E checks, errors, and the or
     run_id: 'detail-run', status: 'guard_failed', request: {mode: 'mock', targets: []},
     organization: {departments: {verification: {leader: 'E', members: []}}}, agent_states: {},
     meetings: [{phase: 'intermediate_review', completed_at: '2026-01-01T00:00:00Z', transcript: [{agent_id: 'B', speech: '회의 발언'}]}],
-    guard_history: [{stage: 'report', attempt: 1, passed: false, python: {passed: true, issues: []}, llm: {executed: true, passed: false, reviewer: 'E', review: '검토 메모'}}],
+    guard_history: [{stage: 'report', attempt: 1, passed: false, checked_at: '2026-01-01T00:00:01Z', mode: 'mock',
+      python: {passed: true, issues: []},
+      llm: {enabled: true, executed: true, passed: false, reviewer: 'E', origin: 'mock', review: {speech: '검토 메모', issues: [{code: 'E-CHECK', severity: 'blocking', detail: '근거 불일치'}]}}}],
     verification: {issues: [{code: 'CHECK', severity: 'warning', detail: '확인 항목'}]},
   };
   const events = [{seq: 3, created_at: '2026-01-01T00:00:02Z', kind: 'guard_rollback', agent_id: 'E', feedback: '수정 요청', payload_value: 'preserved'}];
@@ -666,12 +668,53 @@ test('detail tabs render saved meetings, Python and E checks, errors, and the or
   detailTabs.find(tab => tab.dataset.detailTab === 'meetings').listeners.click();
   assert.match(element('meeting-records').children[1].children[2].textContent, /회의 발언/);
   detailTabs.find(tab => tab.dataset.detailTab === 'verification').listeners.click();
-  assert.match(element('verification-records').children[1].children[1].textContent, /Python 검증 · 통과/);
-  assert.match(element('verification-records').children[1].children[2].textContent, /E 독립 LLM 검토 · 이슈/);
+  const guardText = treeText(element('verification-records'));
+  assert.match(guardText, /전체 검증 현황/);
+  assert.match(guardText, /Python 검증/);
+  assert.match(guardText, /E 독립 LLM 검토/);
+  assert.match(guardText, /검토 메모/);
+  assert.match(guardText, /근거 불일치/);
+  assert.match(guardText, /상태 불일치/);
+  assert.match(guardText, /수정 요청/);
+  assert.match(guardText, /오류 처리 및 재검증 이력/);
   detailTabs.find(tab => tab.dataset.detailTab === 'events').listeners.click();
   assert.match(element('all-event-records').children[1].children[0].textContent, /#3/);
   assert.match(element('all-event-records').children[1].children[3].textContent, /preserved/);
   assert.equal(detailSections.find(section => section.dataset.detailSection === 'events').hidden, false);
+});
+
+test('Guard summary opens the verification tab and missing checks stay an explicit empty state', async () => {
+  const run = {run_id: 'guard-empty', status: 'completed', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {}};
+  const {element, detailTabs, detailSections} = loadOfficeApp({run, events: [], search: '?run_id=guard-empty'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element('activity-guard-summary').attributes.role, 'button');
+  element('activity-guard-summary').listeners.click();
+  assert.equal(element('run-detail-view').hidden, false);
+  assert.equal(detailTabs.find(tab => tab.dataset.detailTab === 'verification').attributes['aria-selected'], 'true');
+  assert.equal(detailSections.find(section => section.dataset.detailSection === 'verification').hidden, false);
+  const guardText = treeText(element('verification-records'));
+  assert.match(guardText, /검증 기록 없음/);
+  assert.doesNotMatch(guardText, /통과 항목.*0/);
+});
+
+test('Guard details follow the replay event position and restore live saved checks', async () => {
+  const run = {
+    run_id: 'guard-replay', status: 'completed', request: {mode: 'mock', targets: []}, organization: {departments: {}}, agent_states: {},
+    guard_history: [{stage: 'report', attempt: 2, passed: true, python: {passed: true, issues: []}, llm: {executed: true, passed: true, reviewer: 'E', review: {speech: '최종 검토 통과'}}}],
+  };
+  const events = [
+    {seq: 1, kind: 'guard_checked', stage: 'report', attempt: 1, passed: false, python: {passed: false, issues: [{code: 'P1', detail: '첫 검증 실패'}]}, llm: {executed: false}},
+    {seq: 2, kind: 'guard_checked', stage: 'report', attempt: 2, passed: true, python: {passed: true, issues: []}, llm: {executed: true, passed: true, reviewer: 'E', review: {speech: '최종 검토 통과'}}},
+  ];
+  const {element} = loadOfficeApp({run, events, search: '?run_id=guard-replay'});
+  await new Promise(resolve => setImmediate(resolve));
+  element('playback-first').listeners.click();
+  let guardText = treeText(element('verification-records'));
+  assert.match(guardText, /첫 검증 실패/);
+  assert.doesNotMatch(guardText, /최종 검토 통과/);
+  element('playback-live').listeners.click();
+  guardText = treeText(element('verification-records'));
+  assert.match(guardText, /최종 검토 통과/);
 });
 
 test('final approval uses the stored draft and actual final decision contract with issue acknowledgement', async () => {
