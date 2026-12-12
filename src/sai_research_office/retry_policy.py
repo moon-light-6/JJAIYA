@@ -39,12 +39,14 @@ def normalize_issue(run, issue, stage='collection'):
 
 def numeric_recheck(run, key, topic):
     """숫자 불일치가 해당 주제에 명시된 경우에만 완료한 숫자 조회를 다시 실행한다."""
-    return any(i.code in ('verdict_mismatch','fact_mismatch') and i.target_key == key and topic in i.subtopic_ids
-               for i in (run.verification.issues if run.verification else []))
+    from .corrections import requested_topic
+    return requested_topic(run, 'C', key, topic) or any(i.code in ('verdict_mismatch','fact_mismatch') and i.target_key == key and topic in i.subtopic_ids
+               and (not i.responsible_agents or 'C' in i.responsible_agents) for i in (run.verification.issues if run.verification else []))
 
 
 def selected_for_kind(run, selected, kind):
     """재조사에서 숫자는 숫자 담당, 남은 설명 질문은 문서 담당에게만 전달한다."""
+    from .corrections import requested_topic
     chosen = {}
     for key, topics in selected.items():
         findings = {f['subtopic_id']: f for f in run.findings.get(key, [])}
@@ -54,9 +56,12 @@ def selected_for_kind(run, selected, kind):
                 wanted = True
             elif kind == 'numeric':
                 wanted = numeric_recheck(run, key, topic) or any(pending_question(q, 'numeric') for q in previous.get('question_results', []))
+            elif requested_topic(run, 'D', key, topic):
+                wanted = True
             elif previous.get('question_results'):
                 wanted = any(pending_question(q) for q in previous['question_results']) or any(
                     i.code=='verdict_mismatch' and i.location and i.target_key==key and topic in i.subtopic_ids
+                    and (not i.responsible_agents or 'D' in i.responsible_agents)
                     for i in (run.verification.issues if run.verification else []))
             else:
                 wanted = pending_finding(previous)

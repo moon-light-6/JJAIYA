@@ -47,6 +47,7 @@ class ClaimDraft(BaseModel):
         default=None,
         description="원문에 적힌 숫자 그대로. 단위 환산하지 않는다. 예: '32.7조원' → 32.7",
     )
+    value_text: str | None = Field(default=None, description="원문 숫자 문자열. 단위 환산 없이 쉼표와 소수 자릿수를 보존한다.")
     unit: str | None = Field(default=None, description="원문 단위 그대로. 예: 조원, 억원, 백만원, %")
     year: int | None = Field(default=None, description="주장이 가리키는 사업연도. 불명확하면 null")
     scope: Scope = Field(default="unknown", description="연결/별도. 원문에 없으면 unknown")
@@ -107,6 +108,7 @@ class Verdict(BaseModel):
     reason_code: str = Field(default='', description='실제 불일치와 기능 미지원·자료 부족·기준 불명확을 구분하는 코드')
     claim_value_won: float | None = Field(default=None, description="주장 값을 원 단위(비율은 %)로 환산한 값")
     db_value_won: float | None = Field(default=None, description="DB 기준값 (원 단위, 비율은 %)")
+    amount_comparison: dict | None = Field(default=None, description="공통 금액 비교: 원문 표기·정밀도·원 단위 Decimal 값을 보존한다.")
     diff_ratio: float | None = Field(default=None, description="상대 오차 (claim - db) / |db|")
     account_id: str | None = Field(default=None, description="DB 계정 코드. 예: dart_OperatingIncomeLoss")
     account_nm: str | None = Field(default=None, description="DB 계정명. 예: 영업이익")

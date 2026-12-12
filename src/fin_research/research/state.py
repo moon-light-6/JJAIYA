@@ -128,6 +128,7 @@ class ResearchNumber(BaseModel):
     context: FinancialContext
     source_ids: list[str] = Field(default_factory=list)
     # DB 계정값일 때만: 실제로 읽은 DART 계정명과 재무제표 종류(BS/IS/CIS/CF). 비율(%)은 비어 있다
+    amount_input: dict | None = None
     account_name: str = ""
     statement_type: str = ""
 

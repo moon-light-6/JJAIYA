@@ -103,13 +103,15 @@ def test_real_verifier_uses_existing_graph_and_checks_target(monkeypatch, wrong_
     asyncio.run(check())
 
 
-def test_writer_receives_verification_limitations(monkeypatch):
+def test_writer_receives_verification_notes_separately(monkeypatch):
     from langgraph.types import Command
     from fin_research.research.nodes import writer
     received = []
+    corrections = []
     async def fake(inp, config):
         assert inp['request'] == '매출 변화 원인을 확인해줘.'
         received.extend(inp['findings'])
+        corrections.extend(config['configurable']['writer_review_corrections'].values())
         return Command(update={'report': '# 합성 보고서'}, goto='__end__')
     monkeypatch.setattr(writer, 'writer_node', fake)
     async def check():
@@ -123,7 +125,9 @@ def test_writer_receives_verification_limitations(monkeypatch):
         run.verification = Verification(issues=[Issue(code='test', detail='원인 해석 미검증')])
         async with backend.session(run, lambda *a, **k: None):
             reports = await backend._write_tools(run)
-        assert reports[run.request.targets[0].key] == '# 합성 보고서'
-        from sai_research_office.backends import REPORT_NOTE_POINTER
-        assert REPORT_NOTE_POINTER in received[0].limitations
+        text = reports[run.request.targets[0].key]
+        assert text.startswith('# 합성 보고서')
+        assert '## 검토 메모 (재무 주장 아님)' in text and '원인 해석 미검증' in text
+        assert '원인 해석 미검증' not in received[0].limitations
+        assert any('원인 해석 미검증' in note for notes in corrections for note in notes)
     asyncio.run(check())

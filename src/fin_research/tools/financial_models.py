@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import Literal, Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
+from fin_research.tools.money import CStructuredAmount
 
 
 # YAML 변경 후 재시작하면 구조화 출력에도 모든 지표가 반영된다.
@@ -34,6 +35,7 @@ class FinancialFact(BaseModel):
     value: Decimal
     unit: Literal["원"] = "원"
     context: FinancialContext
+    amount_input: CStructuredAmount | None = None
     account_name: str = ""
     account_id: str = ""
     statement_type: str = ""

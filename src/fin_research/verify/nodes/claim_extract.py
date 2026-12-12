@@ -21,7 +21,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command, Send
 
 from fin_research.companies import available_years, find_companies
-from fin_research.llm.budget import BudgetExceeded, load_budget_config
+from fin_research.llm.budget import BudgetExceeded, ProviderLimitViolation, load_budget_config
 from fin_research.llm.output_parser import OutputParseError, ainvoke_structured
 from fin_research.llm.router import get_llm_for_role
 from fin_research.research.nodes.common import get_budget, load_prompt
@@ -80,77 +80,21 @@ def load_pages(path: str | Path) -> list[Page]:
     ]
 
 
-def _page_blocks(number: int, text: str, max_chars: int) -> list[str]:
-    """한 쪽이 묶음 크기보다 길면 줄 단위로 나눈다.
-
-    나눈 조각에도 같은 [p.N] 표시를 달아 원문 대조(ground_claim)와 쪽 번호가 그대로 맞는다.
-    한 줄이 묶음 크기보다 길면 그 줄은 자르지 않고 혼자 둔다.
-    """
-    marker = f"[p.{number}]\n"
-    whole = marker + text.strip()
-    if len(whole) <= max_chars:
-        return [whole]
-    blocks: list[str] = []
-    lines: list[str] = []
-    for line in text.strip().splitlines():
-        if lines and len(marker) + len("\n".join([*lines, line])) > max_chars:
-            blocks.append(marker + "\n".join(lines))
-            lines = []
-        lines.append(line)
-    if lines:
-        blocks.append(marker + "\n".join(lines))
-    return blocks
-
-
 def batch_pages(pages: list[Page], max_chars: int = DEFAULTS["batch_max_chars"]) -> list[str]:
-    """쪽마다 [p.N] 표시를 붙여 글자 수 기준으로 묶는다. 긴 쪽은 줄 단위로 나눈다."""
+    """쪽마다 [p.N] 표시를 붙여 글자 수 기준으로 묶는다. 한 쪽은 중간에 자르지 않는다."""
     batches: list[str] = []
     current: list[str] = []
     size = 0
     for number, text in pages:
-        for block in _page_blocks(number, text, max_chars):
-            if current and size + len(block) > max_chars:
-                batches.append("\n\n".join(current))
-                current, size = [], 0
-            current.append(block)
-            size += len(block)
+        block = f"[p.{number}]\n{text.strip()}"
+        if current and size + len(block) > max_chars:
+            batches.append("\n\n".join(current))
+            current, size = [], 0
+        current.append(block)
+        size += len(block)
     if current:
         batches.append("\n\n".join(current))
     return batches
-
-
-_PAGE_MARK = re.compile(r"^\[p\.(\d+)\]$")
-
-
-def split_batch(batch: str) -> tuple[str, str] | None:
-    """묶음을 내용 줄 기준으로 반으로 나눈다. 각 절반은 줄마다 원래 [p.N] 표시를 유지한다.
-
-    응답이 출력 한도에서 잘리면 같은 묶음을 다시 보내도 같은 곳에서 잘린다. 그래서 묶음을 줄여 다시 뽑는다.
-    내용 줄이 2개 미만이면 더 나눌 수 없어 None.
-    """
-    rows: list[tuple[int | None, str]] = []
-    page: int | None = None
-    for line in batch.splitlines():
-        mark = _PAGE_MARK.match(line.strip())
-        if mark:
-            page = int(mark[1])
-        elif line.strip():
-            rows.append((page, line))
-    if len(rows) < 2:
-        return None
-
-    def build(part: list[tuple[int | None, str]]) -> str:
-        out: list[str] = []
-        last: object = object()
-        for number, line in part:
-            if number != last and number is not None:
-                out.append(("\n" if out else "") + f"[p.{number}]")
-            last = number
-            out.append(line)
-        return "\n".join(out)
-
-    middle = len(rows) // 2
-    return build(rows[:middle]), build(rows[middle:])
 
 
 # ─────────────────────────── 후처리 (순수 함수, LLM을 믿지 않는 부분) ───────────────────────────
@@ -210,18 +154,6 @@ def korean_amounts(text: str) -> list[tuple[float, str]]:
     return [(s.value, s.unit) for s in _amount_spans(text)]
 
 
-# 조·억·만 없이 적은 금액: '5,406백만원', '(384)백만원', '102,420,702,080원'
-_PLAIN_AMOUNT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*\)?\s*(백만\s*원|십억\s*원|천\s*원|원)")
-
-
-def _written_as_is(text: str, value: float, unit: str | None) -> bool:
-    """LLM이 읽은 값이 그 단위 그대로 문장에 적혀 있는지."""
-    canonical = normalize_unit(unit)
-    return any(normalize_unit(found.replace(" ", "")) == canonical
-               and Decimal(number.replace(",", "")) == abs(Decimal(str(value)))
-               for number, found in _PLAIN_AMOUNT.findall(text))
-
-
 def amount_for_item(text: str, item: str) -> tuple[float, str] | None:
     """문장에서 이 항목의 금액. 금액이 하나면 그것, 여럿이면 항목 이름 바로 뒤의 첫 금액.
 
@@ -229,8 +161,7 @@ def amount_for_item(text: str, item: str) -> tuple[float, str] | None:
     항목 이름이 문장에 없으면(매출액 ↔ '영업수익(매출)') 정할 수 없어 None.
     """
     spans = _amount_spans(text)
-    # '영업이익 11억원에 기타수익 5,406백만원'처럼 다른 표기의 금액이 있으면 하나뿐이라고 보지 않는다.
-    if len(spans) == 1 and not _PLAIN_AMOUNT.search(text):
+    if len(spans) == 1:
         return spans[0].value, spans[0].unit
     position = text.find(item.strip()) if item and item.strip() else -1
     if position < 0:
@@ -262,9 +193,6 @@ def fill_value(draft: ClaimDraft) -> ClaimDraft:
     # 금액 단위이거나 값이 비어 있을 때만 바로잡는다. 단위 없는 숫자(비율일 수 있음)는 건드리지 않는다.
     if normalize_unit(draft.unit) not in UNIT_SCALE and draft.value is not None:
         return draft
-    # 원·백만원·십억원으로 적힌 값을 옳게 읽었으면 같은 문장의 억 단위 금액(다른 항목)으로 덮어쓰지 않는다.
-    if draft.value is not None and _written_as_is(draft.text, draft.value, draft.unit):
-        return draft
     spans = _amount_spans(draft.text)
     # LLM이 '41조 845억'을 41조와 845억 두 주장으로 쪼갠 경우 → 둘 다 전체 금액으로 (dedupe가 하나로 합친다)
     found = _whole_amount(draft.value, draft.unit, spans)
@@ -279,7 +207,7 @@ def fill_value(draft: ClaimDraft) -> ClaimDraft:
         value = -value
     if draft.value == value and normalize_unit(draft.unit) == unit:
         return draft
-    return draft.model_copy(update={"value": value, "unit": unit})
+    return draft.model_copy(update={"value": value, "unit": unit, "value_text": None})
 
 
 def classify_change(draft: ClaimDraft) -> ClaimDraft:
@@ -315,16 +243,6 @@ def dedupe(drafts: list[ClaimDraft]) -> list[ClaimDraft]:
     return kept
 
 
-_BOUND = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:%|조원|억원|억|백만원|천원|원|배)?\s*(?:이하|이상|미만|이내)")
-
-
-def is_covenant_limit(draft: ClaimDraft) -> bool:
-    """'부채비율 200% 이하 유지' 같은 약정 기준값. 회사의 실제 수치가 아니므로 DB와 대조하지 않는다."""
-    if draft.value is None or not re.search(r"약정|유지|기한의\s*이익", draft.text):
-        return False
-    return any(float(number.replace(",", "")) == abs(draft.value) for number in _BOUND.findall(draft.text))
-
-
 def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int, coverage=None) -> tuple[list[ClaimDraft], list[str]]:
     """ground → fill → dedupe → 개수 제한. (남은 주장, 안내 메시지)."""
     by_page = dict(pages)
@@ -332,7 +250,7 @@ def postprocess(drafts: list[ClaimDraft], pages: list[Page], max_claims: int, co
     notes: list[str] = []
     if len(grounded) < len(drafts):
         notes.append(f"claim_extract: 원문에서 찾지 못한 주장 {len(drafts) - len(grounded)}개를 제외했습니다.")
-    unique = dedupe([d for d in (classify_change(fill_value(d)) for d in grounded) if not is_covenant_limit(d)])
+    unique = dedupe([classify_change(fill_value(d)) for d in grounded])
     if coverage is not None:
         coverage.update(extracted=len(drafts),grounded=len(grounded),unique=len(unique),
                         selected=min(len(unique),max_claims),omitted=max(0,len(unique)-max_claims),
@@ -365,29 +283,56 @@ def _stop(errors: list[str], **update) -> Command:
     return Command(update={"claims": [], "errors": errors,'warnings':[],'coverage':{'selected':0}, "step": "claim_extract", **update}, goto="aggregate")
 
 
-MAX_SPLIT_DEPTH = 2  # 응답이 깨진 묶음을 반으로 나누는 최대 횟수 (묶음 1개 → 최대 4개)
-
-
-async def _extract_batches(llm, system: str, company: str, batches: list[str], concurrency: int):
+async def _extract_batches(llm, system: str, company: str, batches: list[str], concurrency: int,
+                           cache=None, lineage=None, cache_info=None, cache_context=None):
     semaphore = asyncio.Semaphore(max(1, concurrency))
 
-    async def call(batch: str, max_retries: int) -> ClaimExtraction:
+    async def run(batch: str) -> ClaimExtraction:
         async with semaphore:
+            from hashlib import sha256
+            from fin_research.llm.client import model_label, load_model_config
+            from fin_research.llm.agent_scope import MODEL_OPTIONS
+            from fin_research.llm.generation_policy import POLICY_VERSION
+            # 추출 결과만 재사용한다. 원문 인용 확인과 DB·계산 비교는 아래 노드에서 매번 새로 수행한다.
+            version = sha256(Path(__file__).read_bytes()+(Path(__file__).parents[1]/'state.py').read_bytes()).hexdigest()
+            ids = {eid for group in re.findall(r'\[[^\]]*\]',batch)
+                   for eid in re.findall(r'(?<!\w)S\d+(?!\w)',group)}
+            dependencies = ([e for e in lineage if isinstance(e,dict) and e.get('evidence_id') in ids]
+                            if ids and lineage and all(isinstance(e,dict) for e in lineage) else lineage)
+            key = 'extraction:'+sha256(json.dumps([version,model_label(llm),load_model_config()['models'],MODEL_OPTIONS.get(),
+                system,company,re.sub(r'\[p\.\d+\]', '[p.block]',batch) if cache is not None else batch,
+                dependencies,cache_context,ClaimExtraction.model_json_schema(),POLICY_VERSION,load_model_config().get('generation')],
+                sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()
+            if cache is not None and key in cache:
+                if cache_info is not None: cache_info['reused_batches'] = cache_info.get('reused_batches',0)+1
+                saved = ClaimExtraction.model_validate(cache[key]['extraction'])
+                numbers = re.findall(r'\[p\.(\d+)\]',batch)
+                if len(numbers)==1:
+                    saved = saved.model_copy(update={'claims':[c.model_copy(update={'page':int(numbers[0])}) for c in saved.claims]})
+                return saved
             messages = [SystemMessage(system), HumanMessage(f"기업: {company}\n\n보고서 내용:\n{batch}")]
-            return await ainvoke_structured(llm, messages, ClaimExtraction, max_retries=max_retries)
-
-    async def run(batch: str, depth: int = 0) -> ClaimExtraction:
-        halves = split_batch(batch) if depth < MAX_SPLIT_DEPTH else None
-        if halves is None:
-            return await call(batch, max_retries=2)  # 더 나눌 수 없으면 기존처럼 자기 교정 재시도
-        try:
-            # 잘린 응답은 같은 묶음으로 다시 보내도 같은 곳에서 잘린다. 한 번만 보내고 실패하면 나눈다.
-            return await call(batch, max_retries=0)
-        except OutputParseError:
-            parts = [await run(half, depth + 1) for half in halves]
-            return ClaimExtraction(claims=[claim for part in parts for claim in part.claims])
+            result = await ainvoke_structured(llm, messages, ClaimExtraction)
+            if cache is not None:
+                cache[key] = {'extraction':result.model_dump(mode='json'),'method':'quoted_claim_extraction',
+                              'version':version}
+            if cache_info is not None: cache_info['new_batches'] = cache_info.get('new_batches',0)+1
+            return result
 
     return await asyncio.gather(*(run(b) for b in batches), return_exceptions=True)
+
+
+def bounded_pages(pages, limit):
+    """같은 쪽 번호를 유지하며 완전한 줄 단위로 추출 묶음을 나눈다. 표 행은 자르지 않는다."""
+    result = []
+    for number, text in pages:
+        lines, size = [], 0
+        for line in text.splitlines(keepends=True):
+            if lines and size+len(line)>limit:
+                result.append((number,''.join(lines)))
+                lines,size = [],0
+            lines.append(line);size+=len(line)
+        if lines:result.append((number,''.join(lines)))
+    return result
 
 
 async def claim_extract_node(
@@ -416,9 +361,21 @@ async def claim_extract_node(
     options = {"model_key": model_key} if model_key is not None else {}
     llm = get_llm_for_role("claim_extractor", budget=get_budget(config), **options)
     batch_size, concurrency = extraction_limits(llm, settings, model_key)
+    cache_info = {}
+    configurable = ((config or {}).get('configurable') or {})
+    extraction_pages = pages
+    if configurable.get('extraction_cache') is not None:
+        # Office의 긴 설명을 한 번에 거대한 주장 JSON으로 바꾸지 않는다.
+        batch_size,concurrency = min(batch_size,2500),1
+        extraction_pages = bounded_pages(pages,batch_size)
+    # Office에서는 서로 다른 절을 한 묶음으로 합치지 않아 한 절 수정이 다음 절 캐시를 밀어내지 않는다.
+    batches = ([f'[p.{number}]\n{text.strip()}' for number,text in extraction_pages]
+               if configurable.get('extraction_cache') is not None else batch_pages(extraction_pages,batch_size))
     results = await _extract_batches(
         llm, load_prompt("claim_extract", folder="verify"), company["name"],
-        batch_pages(pages, batch_size), concurrency,
+        batches, concurrency,
+        cache=configurable.get('extraction_cache'),lineage=configurable.get('extraction_lineage'),cache_info=cache_info,
+        cache_context=configurable.get('extraction_context',target),
     )
 
     drafts: list[ClaimDraft] = []
@@ -426,15 +383,20 @@ async def claim_extract_node(
     for index, result in enumerate(results, start=1):
         if isinstance(result, ClaimExtraction):
             drafts.extend(result.claims)
+        elif isinstance(result, ProviderLimitViolation):
+            # 공급자 제한 위반을 자료 부족이나 일반 예산 종료로 바꾸지 않는다.
+            raise result
         elif isinstance(result, BudgetExceeded):
             # 이미 뽑은 주장은 살리고, 예산 초과는 결과에 남긴다
             errors.append(f"claim_extract: {BUDGET_EXCEEDED_MARK} {index}번째 묶음을 처리하지 못했습니다 ({result})")
         elif isinstance(result, OutputParseError):
+            from fin_research.llm.output_parser import GenerationOutputError
+            if isinstance(result,GenerationOutputError):raise result
             errors.append(f"claim_extract: {index}번째 묶음 응답을 해석하지 못했습니다 ({result})")
         else:
             raise result  # 예상하지 못한 오류(네트워크 등)는 숨기지 않는다
 
-    coverage={}
+    coverage=dict(cache_info)
     kept, notes = postprocess(drafts, pages, settings["max_claims"],coverage)
     claims = number_claims(kept)
     sends = [

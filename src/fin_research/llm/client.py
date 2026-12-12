@@ -84,9 +84,21 @@ def _resolve_model(cfg: dict) -> None:
         raise ValueError(f"모델 ID가 없습니다. models.yaml의 model{hint}를 지정하세요.")
 
 
+class DeepSeekChatOpenAI(ChatOpenAI):
+    """OpenAI 호환 클라이언트가 바꾼 출력 제한을 DeepSeek의 네이티브 키로 복원한다."""
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        """실제로 전송되는 요청에서 max_completion_tokens 대신 max_tokens를 사용한다."""
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if 'max_completion_tokens' in payload:
+            payload['max_tokens'] = payload.pop('max_completion_tokens')
+        return payload
+
+
 def _chat_class(provider: str):
     """provider별 LangChain 채팅 클래스. 쓰지 않는 공급자 패키지는 불러오지 않는다."""
-    if provider in ("openai", "deepseek"):
+    if provider == 'deepseek':
+        return DeepSeekChatOpenAI
+    if provider == "openai":
         return ChatOpenAI
     if provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
@@ -203,7 +215,7 @@ def get_embeddings(name: str = "embedding", **overrides) -> OpenAIEmbeddings:
 
 if __name__ == "__main__":
     llm = get_chat_model("small")
-    print(llm.model_name, llm.temperature)  # gpt-4.1-mini 0.0
+    print(llm.model_name, llm.temperature)  # gpt-6-luna, temperature 미지정
     print(llm.invoke("삼성전자는 어떤 회사야? 한 문장으로").content)
 
     print(get_chat_model("large", temperature=0).temperature)  # 0

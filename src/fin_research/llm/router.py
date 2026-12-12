@@ -56,6 +56,9 @@ def get_llm_for_role(
     model_key('large'|'small')를 주면 이번 호출만 역할의 모델 선택을 바꾼다 (CLI·실험용).
     """
     from fin_research.llm.agent_scope import CURRENT_AGENT, MODEL_OPTIONS, ScopedModel
+    generation_attempt = int(overrides.pop('_generation_attempt',0))
+    request_overrides = dict(overrides)
+    generation = None
     agent = CURRENT_AGENT.get()
     # ① roles 가져오기
     roles = _roles()
@@ -72,13 +75,40 @@ def get_llm_for_role(
         raise ValueError(f"역할 {role!r}에 'model'이 지정되지 않았습니다 (models.yaml roles).")
 
     # ④ 예산 콜백 붙이기 (ChatOpenAI 생성자의 callbacks 인자로 전달)
+    options = {**role_cfg, **overrides, **(MODEL_OPTIONS.get() or {})}
     if budget is not None:
         usage_role = f'{agent.agent_id}.{role}' if agent is not None else role
-        overrides = {**overrides, "callbacks": [BudgetCallbackHandler(budget, usage_role)]}
+        output_limit = int(options.get('max_tokens') or load_model_config()['models'][model_key].get('max_tokens', 4096))
+        if getattr(budget, 'supports_reservations', False):
+            limits = {'clarify': 1024, 'brief': 4096, 'writer': 3072,
+                      'claim_extractor': 4096, 'loop_evaluator': 2048, 'loop_findings': 2048}
+            output_limit = min(output_limit, limits.get(role, 4096))
+            if agent is not None and role=='office_agent':
+                from sai_research_office.communication import output_contract
+                output_limit = min(output_limit,output_contract(agent.phase)['max_tokens'])
+            # 실패한 공급자 내부 재시도를 숨기지 않고 Office의 체크포인트 재시도로 관리한다.
+            options['max_retries'] = 0
+            # 답변 길이 목표와 추론 포함 요청 상한을 공급자별로 구분한다.
+            cfg = load_model_config()['models'][model_key]
+            from .generation_policy import configure
+            options,generation = configure(cfg,options,output_limit,agent.phase if agent else '',
+                recovery=bool(generation_attempt),settings=load_model_config().get('generation'))
+            output_limit = generation['request_max_tokens']
+        options['callbacks'] = [BudgetCallbackHandler(budget, usage_role, output_limit,
+                                                    agent.phase if agent else '')]
 
     # ⑤ 역할 값 + 호출 overrides를 합쳐 client에 넘김
-    model = get_chat_model(model_key, **{**role_cfg, **overrides, **(MODEL_OPTIONS.get() or {})})
-    return ScopedModel(model, agent, role) if agent is not None else model
+    model = get_chat_model(model_key, **options)
+    recovery_factory = None
+    if generation and not generation_attempt and generation['request_max_tokens']<generation['max_call_tokens']:
+        def recovery_factory():
+            """증가한 실제 요청 상한으로 새 예산 콜백을 만들며 전체 실행 예산은 그대로 적용한다."""
+            from .agent_scope import agent_scope
+            # 생성 시점과 다른 비동기 문맥에서도 원래 담당자·모델·예산에 귀속한다.
+            with agent_scope(agent):
+                return get_llm_for_role(role,budget=budget,model_key=model_key,
+                                        _generation_attempt=1,**request_overrides)
+    return ScopedModel(model,agent,role,generation,recovery_factory) if agent is not None else model
 
 
 if __name__ == "__main__":
@@ -86,13 +116,13 @@ if __name__ == "__main__":
     print("리스트:",list_roles())
 
     w = get_llm_for_role("writer")
-    print(w.model_name, w.temperature)  # gpt-4.1 0.3
+    print(w.model_name, w.temperature)  # gpt-6-luna, temperature 미지정
 
     r = get_llm_for_role("loop_router")
-    print(r.model_name, r.temperature)  # gpt-4.1-mini 0.0
+    print(r.model_name, r.temperature)  # gpt-6-luna, temperature 미지정
 
-    print(get_llm_for_role("writer", temperature=0).temperature)  # 0
-    print(get_llm_for_role("writer").temperature)  # 0.3 ← 캐시 오염 없음
+    print(get_llm_for_role("writer", temperature=0).temperature)  # None: 모델의 미지원 옵션은 제외
+    print(get_llm_for_role("writer").temperature)  # None: 캐시 원본은 변경하지 않음
 
     try:
         get_llm_for_role("wirter")  # 오타

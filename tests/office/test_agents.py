@@ -89,17 +89,51 @@ def provider(monkeypatch):
                 {'id': topic, 'questions': [f"{target['company']}의 2025년 {topic} 원인은?",
                                            f"{target['company']}의 2025년 {topic} 근거는?"], 'metrics': []}
                 for topic in ('profitability', 'stability', 'cashflow', 'risk')]}
+        if phase == 'allocate_token_budget':
+            reply = context['material']['budget_proposal']
         class Capture(FakeMessagesListChatModel):
             def _generate(self, messages, stop=None, run_manager=None, **options):
                 record['messages'].append([(m.type, m.content) for m in messages])
                 if behavior.get('network_failure'):
                     raise RuntimeError('합성 공급자 장애')
                 return super()._generate(messages, stop=stop, run_manager=run_manager, **options)
-        return Capture(responses=[AIMessage(json.dumps(reply, ensure_ascii=False),
-            usage_metadata={'input_tokens': 10, 'output_tokens': 5, 'total_tokens': 15})],
+        replies = [reply]
+        if phase == 'build_plan' and behavior.get('plan_format_retries'):
+            # 실제 실패처럼 첫 두 초안에는 지원하지 않는 비율 증감 계산이 섞인다.
+            replies = [json.loads(json.dumps(reply)), json.loads(json.dumps(reply)), reply]
+            replies[0]['subtopics'][0]['changes'] = [{'metric':'영업이익률','operation':'difference'}]
+            replies[1]['subtopics'][0]['changes'] = [{'metric':'operating_margin','operation':'difference'}]
+        usage = ({'input_tokens':5000,'output_tokens':800,'total_tokens':5800}
+                 if behavior.get('realistic_usage') else {'input_tokens':10,'output_tokens':5,'total_tokens':15})
+        return Capture(responses=[AIMessage(json.dumps(item, ensure_ascii=False),
+            usage_metadata=usage) for item in replies],
             callbacks=kwargs.get('callbacks'))
     monkeypatch.setattr(router, 'get_chat_model', factory)
     return records, behavior
+
+
+def test_realistic_plan_retries_reach_allocation_and_human_approval(tmp_path, provider):
+    """작은 가짜 사용량에 가려졌던 'B 정식 배분 전 한도 차단'을 재현해 방지한다."""
+    records, behavior = provider
+    behavior.update(plan_format_retries=True, realistic_usage=True)
+    service = OfficeService(RunStore(tmp_path), lambda mode: FakeToolsLive(), allow_live=True)
+    state = asyncio.run(service.create(request(mode='live')))
+    assert state.status == 'awaiting_plan_approval', state.error
+    assert state.token_budget.proposed_by == 'B'
+    assert state.usage['total_tokens'] > 40000
+    assert state.usage['total_tokens'] < state.request.max_total_tokens
+    assert state.usage['final_verification_reserved_remaining'] == 160000
+    assert state.usage['final_review_reserved_remaining'] == 80000
+    assert not state.findings and not state.decisions  # 사람 승인 전 조사를 시작하지 않는다.
+    plan_call = next(r for r in records if r['context']['phase'] == 'build_plan')
+    assert len(plan_call['messages']) == 3
+    assert len(plan_call['messages'][1]) == len(plan_call['messages'][2])
+    assert any(r['context']['phase'] == 'allocate_token_budget' for r in records)
+    service.decide(state.run_id, 'plan', Decision(actor='사람', approve=True))
+    researched = asyncio.run(service.advance(state.run_id))
+    assert researched.status == 'awaiting_final_approval', researched.error
+    assert researched.findings and researched.drafts
+    assert researched.usage['total_tokens'] <= researched.request.max_total_tokens
 
 
 def test_five_models_speak_and_only_human_approves(tmp_path, provider):
@@ -333,7 +367,7 @@ def test_structured_tools_keep_agent_prompt_and_provider_method(class_name, expe
     received, observed = [], []
     class Underlying:
         def with_structured_output(self, schema, **kwargs):
-            assert kwargs == expected
+            assert kwargs == {**expected,'include_raw':True}  # 종료 상태를 검사해도 공급자별 구조화 방식은 유지한다.
             def apply(messages):
                 received.extend(messages)
                 return {'answer': '합성 결과'}

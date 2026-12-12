@@ -5,7 +5,7 @@
 
 limits:
   max_llm_calls: 200
-  max_total_tokens: 500000     # 입력 + 출력 토큰 합계
+  max_total_tokens: 800000     # 입력 + 출력 토큰 합계
   max_seconds: 900             # 실행 전체 시간 (15분)
 
 research:

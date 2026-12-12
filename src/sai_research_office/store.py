@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,6 +31,46 @@ class RunStore:
                     seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL,
                     created_at TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL);
             """)
+
+    @staticmethod
+    def _owner_is_alive(owner: str | None) -> bool:
+        """같은 호스트에서 잠금을 보유한 프로세스가 살아 있는지 확인한다."""
+        if not owner:
+            return False
+        try:
+            pid = int(owner.split(':', 1)[0])
+        except (ValueError, TypeError):
+            # 이전 버전의 UUID 잠금은 생존 여부를 확인할 수 없어 자동으로 빼앗지 않는다.
+            return True
+        if pid <= 0:
+            return True
+        if os.name == 'nt':
+            # Windows의 os.kill(pid, 0)은 생존 확인 용도로 사용하지 않는다.
+            # 조회 권한으로만 열고 종료 상태를 확인하며 프로세스에는 신호를 보내지 않는다.
+            import ctypes
+            from ctypes import wintypes
+            kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel.OpenProcess.restype = wintypes.HANDLE
+            kernel.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+            kernel.GetExitCodeProcess.restype = wintypes.BOOL
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle.restype = wintypes.BOOL
+            handle = kernel.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return ctypes.get_last_error() not in (87, 1168)
+            try:
+                code = wintypes.DWORD()
+                return not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == 259
+            finally:
+                kernel.CloseHandle(handle)
+        try:
+            os.kill(pid, 0)
+            return True
+        except PermissionError:
+            return True
+        except (ValueError, TypeError, OSError):
+            return False
 
     @contextmanager
     def connect(self):
@@ -68,12 +109,17 @@ class RunStore:
     @contextmanager
     def operation(self, run_id: str):
         """긴 작업 중 DB 연결은 유지하지 않고 소유자 토큰으로 동시 실행을 차단한다."""
-        owner = uuid4().hex
+        owner = f"{os.getpid()}:{uuid4().hex}"
         with self.connect() as conn:
-            changed = conn.execute("UPDATE runs SET owner=? WHERE id=? AND owner IS NULL", (owner, run_id)).rowcount
+            row = conn.execute("SELECT owner FROM runs WHERE id=?", (run_id,)).fetchone()
+            if row is None:
+                raise KeyError("실행을 찾을 수 없습니다.")
+            old_owner = row[0]
+            if old_owner and self._owner_is_alive(old_owner):
+                raise Conflict("이 실행의 다른 작업이 진행 중입니다.")
+            changed = conn.execute("UPDATE runs SET owner=? WHERE id=? AND (owner IS NULL OR owner=?)",
+                                   (owner, run_id, old_owner)).rowcount
             if not changed:
-                if conn.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone() is None:
-                    raise KeyError("실행을 찾을 수 없습니다.")
                 raise Conflict("이 실행의 다른 작업이 진행 중입니다.")
         try:
             yield self.get(run_id)
@@ -86,6 +132,14 @@ class RunStore:
         run.updated_at = now()
         with self.connect() as conn:
             conn.execute("UPDATE runs SET state=? WHERE id=?", (run.model_dump_json(), run.run_id))
+
+    def checkpoint(self, run: OfficeRun, kind: str, **payload) -> None:
+        """현재 상태와 대응 이벤트를 같은 SQLite 트랜잭션으로 저장한다."""
+        run.updated_at = now()
+        with self.connect() as conn:
+            conn.execute("UPDATE runs SET state=? WHERE id=?", (run.model_dump_json(), run.run_id))
+            conn.execute("INSERT INTO events(run_id,created_at,kind,payload) VALUES (?,?,?,?)",
+                         (run.run_id, run.updated_at, kind, json.dumps(payload, ensure_ascii=False)))
 
     def event(self, run_id: str, kind: str, **payload) -> None:
         """발화·업무·도구·검증·승인을 같은 실행의 순서 있는 이벤트로 남긴다."""
@@ -101,6 +155,33 @@ class RunStore:
                                 (run_id, after)).fetchall()
         return [{"seq": seq, "created_at": stamp, "kind": kind, **json.loads(payload)}
                 for seq, stamp, kind, payload in rows]
+
+    def recover_stale_runs(self) -> list[str]:
+        """서버 재시작 시 이전 프로세스의 잠금과 진행 상태를 복구한다."""
+        active = {'planning', 'researching', 'verifying', 'writing'}
+        recovered = []
+        with self.connect() as conn:
+            for run_id, raw, owner in conn.execute("SELECT id,state,owner FROM runs").fetchall():
+                if owner and self._owner_is_alive(owner):
+                    continue
+                run = OfficeRun.model_validate_json(raw)
+                stale_owned_ready = bool(owner) and run.status in {'ready', 'needs_revision'}
+                if run.status not in active and not stale_owned_ready:
+                    if owner:
+                        conn.execute("UPDATE runs SET owner=NULL WHERE id=?", (run_id,))
+                    continue
+                run.resume_status = run.status if run.status in active else (
+                    run.current_stage if run.current_stage in {'researching', 'verifying', 'writing'} else run.status)
+                run.status = 'interrupted'
+                run.error = {'code': 'ServerRestart', 'category': 'interrupted',
+                             'message': '서버가 작업 중 종료되어 마지막 저장 지점에서 이어하기를 기다립니다.'}
+                run.updated_at = now()
+                conn.execute("UPDATE runs SET state=?,owner=NULL WHERE id=?", (run.model_dump_json(), run_id))
+                conn.execute("INSERT INTO events(run_id,created_at,kind,payload) VALUES (?,?,?,?)",
+                             (run_id, run.updated_at, 'execution_recovered',
+                              json.dumps({'stage': run.current_stage, 'task': run.current_task}, ensure_ascii=False)))
+                recovered.append(run_id)
+        return recovered
 
     def write_report(self, run: OfficeRun, *, final: bool = False) -> Path:
         """초안과 승인 완료 보고서를 서로 다른 파일로 원자 저장한다."""

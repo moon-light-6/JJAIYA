@@ -196,9 +196,16 @@ def run_research_loop(
         if state["stop_reason"]:
             return {}
         report_progress(progress, f"[조사 {state['rounds']}/{max_rounds}] 근거 충분성 평가 중")
-        evaluation = evaluate_evidence(
-            state["question"], state["evidences"], state["queries"], evaluator_model,
-        )
+        from .evaluator import EVALUATION_CONTEXT
+        count = state['history'][-1].get('new_evidence_count',0) if state['history'] else len(state['evidences'])
+        token = EVALUATION_CONTEXT.set({'previous':state.get('evaluation'),
+            'new_ids':[e['evidence_id'] for e in state['evidences'][-count:]] if count else []})
+        try:
+            evaluation = evaluate_evidence(
+                state["question"], state["evidences"], state["queries"], evaluator_model,
+            )
+        finally:
+            EVALUATION_CONTEXT.reset(token)
         next_query = (evaluation.next_query or "").strip()
         normalized_queries = {" ".join(q.split()).casefold() for q in state["queries"]}
         if evaluation.sufficient:

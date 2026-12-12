@@ -113,6 +113,8 @@ async def prepare_batch(snapshot_path,folder,models,repeats=1,seed=42,mock=False
         for label in order:
             data={**snapshot['payload']['request'],'mode':'mock' if mock else 'live',
                   'agent_models':{aid:models[label] for aid in 'BCDEF'}}
+            # 과거 스냅샷도 새 비교 실행에서는 요청 범위 내의 같은 80만 상한을 적용한다.
+            data['max_total_tokens']=min(data.get('max_total_tokens',800000),800000)
             run=service.register_request(OfficeRequest.model_validate(data))
             trial={'model':label,'repeat':repeat,'run_id':run.run_id,'wall_active_seconds':0.0,'plan_status':'planning'}
             manifest['trials'].append(trial);save(folder/'manifest.json',manifest)

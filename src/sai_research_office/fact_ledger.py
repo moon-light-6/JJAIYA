@@ -6,6 +6,7 @@ import re
 
 from fin_research.tools.financial_catalog import CATALOG
 from fin_research.tools.financial_models import FinancialContext
+from fin_research.tools.money import CStructuredAmount
 from fin_research.verify.state import Claim
 from fin_research.verify.nodes.verify_claim import judge, DB_ERRORS
 from fin_research.verify.accounts import find_alias,normalize_name
@@ -69,13 +70,25 @@ def build_fact_ledger(run, target, store):
                 context=FinancialContext.model_validate(number['context'])
                 if context!=expected:
                     issues.append(Issue(code='fact_context_mismatch',detail=f'{label}: 기업·기간·기준·공시가 다릅니다.',**common));continue
+                if number.get('amount_input') is not None:
+                    try:
+                        amount_input=CStructuredAmount.model_validate(number['amount_input'])
+                        normalized=amount_input.normalize()
+                        basis=amount_input.basis
+                        if (number['unit']!='원' or normalized.value_won!=numeric or basis is None or
+                            (basis.corp_code,basis.year,basis.scope,basis.rcept_no,basis.metric)!=
+                            (context.corp_code,context.year,context.scope,context.rcept_no,number['metric'])):
+                            raise ValueError('입력 기준 불일치')
+                    except ValueError:
+                        issues.append(Issue(code='fact_input_mismatch',detail=f'{label}: 저장 입력과 정규화 값·기준이 다릅니다.',
+                            category='actual_error',severity='blocking',responsible_agents=['C'],**common));continue
                 ids=list(dict.fromkeys(number.get('source_ids',[])))
                 if not ids or any(i not in evidence for i in ids):
                     issues.append(Issue(code='fact_source_missing',detail=f'{label}: 실제 장부의 출처가 없습니다.',**common));continue
                 if not all(any(source_supports_metric(evidence[i],metric,year) for i in ids)
                            for metric,year in required_source_metrics(number['metric'],context.year)):
                     issues.append(Issue(code='fact_source_mismatch',detail=f'{label}: 인용한 계정·기간이 계산 입력과 다릅니다.',**common));continue
-                raw=Claim(id='structured',item=label,text=label,value=float(number['value']),unit=number['unit'],
+                raw=Claim(id='structured',item=label,text=label,value=float(number['value']),value_text=number['value'],unit=number['unit'],
                           statement_type=number.get('statement_type') or 'unknown',value_role='amount',
                           year=context.year,scope=context.scope)
                 try:
@@ -93,6 +106,7 @@ def build_fact_ledger(run, target, store):
                 seen.add(identifier)
                 entries.append({'id':identifier,'metric':number['metric'],'label':label,'value':number['value'],
                     'unit':number['unit'],'context':number['context'],'source_ids':ids,
+                    'amount_input':number.get('amount_input'), 'amount_comparison':verdict.amount_comparison,
                     'subtopic_id':finding['subtopic_id'],'verification':'verified','method':'db_and_common_formula',
                     'sources':[{k:evidence[i].get(k) for k in ('source_file','chunk_id','source_xpath','pdf_page')} for i in ids]})
     return entries,issues

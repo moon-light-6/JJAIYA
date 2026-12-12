@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import re
 import threading
+from decimal import Decimal
 from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
@@ -31,7 +32,7 @@ PERIOD_COLUMN = {"current": "thstrm_amount", "prior": "frmtrm_amount", "unknown"
 
 SQL_ROWS = """
 SELECT rcept_no, fs_div, sj_div, account_id, account_nm, account_detail,
-       thstrm_amount, frmtrm_amount, ord
+       thstrm_amount, frmtrm_amount, ord, currency
 FROM fin.dart_financial_accounts
 WHERE corp_code = %s AND fiscal_year = %s AND fs_div = %s
 """
@@ -48,7 +49,7 @@ class AmbiguousAccountError(ValueError):
 # ----------------------
 
 class AccountValue(NamedTuple):
-    amount: float  # 원 단위 (period에 맞는 당기/전기 값)
+    amount: Decimal | float  # 원 단위 (period에 맞는 당기/전기 값)
     account_id: str | None
     account_nm: str
     sj_div: str  # BS / IS / CIS / CF
@@ -151,7 +152,7 @@ def select_value(rows: list[Row], spec: AliasSpec, period: str = "current") -> A
     if amount is None:
         return None
     return AccountValue(
-        amount=float(amount),
+        amount=Decimal(str(amount)),
         account_id=row.get("account_id"),
         account_nm=str(row.get("account_nm")),
         sj_div=str(row["sj_div"]),
@@ -182,10 +183,10 @@ def fetch_rows(corp_code: str, fiscal_year: int, fs_div: str) -> list[Row]:
             rows = [dict(zip(columns, values)) for values in cur.fetchall()]
     finally:
         conn.close()
-    for row in rows:
-        for column in ("thstrm_amount", "frmtrm_amount"):
-            if row[column] is not None:
-                row[column] = float(row[column])  # Decimal → float
+    # 실제 DART 저장 계약은 KRW 원 단위다. 외화를 원화로 오인하지 않는다.
+    if any(row.get('currency') != 'KRW' for row in rows):
+        raise RuntimeError('원 단위를 확인할 수 없는 DB 금액입니다.')
+    # psycopg의 Decimal을 보존하고 float로 바꾸지 않는다.
     return rows
 
 
