@@ -359,7 +359,7 @@ class ReaderReportTest(unittest.TestCase):
                 patch.object(writer, "load_prompt", return_value="SYSTEM"):
             update = asyncio.run(writer_node(current, {})).update
         self.assertTrue(all("| 유형자산 취득 | 12345 |" in text for text in seen))
-        self.assertIn("유형자산 취득액은 12345원입니다.", update["report"])
+        self.assertIn("유형자산 취득액은 12,345원입니다.", update["report"])
 
     def test_other_callers_keep_the_previous_layout(self):
         report, system = self.write()

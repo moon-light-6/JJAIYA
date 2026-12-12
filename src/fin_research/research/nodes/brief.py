@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import yaml
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -25,7 +25,8 @@ from fin_research.llm.output_parser import OutputParseError, ainvoke_structured
 from fin_research.llm.router import get_llm_for_role
 from fin_research.research.nodes.common import get_budget, load_prompt
 from fin_research.research.nodes.supervisor import dispatch
-from fin_research.research.state import Brief, ClarifyResult, ResearchState, SubTopic, SubtopicId
+from fin_research.research.request_coverage import item_names, squash
+from fin_research.research.state import Brief, ClarifyResult, RequestedItem, ResearchState, SubTopic, SubtopicId
 from fin_research.tools.financial_catalog import capabilities, canonical_metric, canonical_ratio, CATALOG
 from fin_research.research.loop.planner import PeriodChange
 
@@ -51,6 +52,9 @@ class BriefDraft(BaseModel):
     """LLM 출력 (템플릿 조립 전 원본)."""
 
     objective: str = Field(min_length=1, description="보고서 목적 한두 문장")
+    requested_items: list[RequestedItem] = Field(
+        default_factory=list, description="관심 영역에 이름이 나온 조사 대상 전부. 관심 영역이 없으면 빈 목록",
+    )
     subtopics: list[SubTopicDraft] = Field(min_length=1, description="템플릿의 모든 하위 주제")
 
 
@@ -187,6 +191,51 @@ def build_brief(
     )
 
 
+# ─────────────────────────── 요청 항목 빠짐 검사 ───────────────────────────
+
+# researcher는 하위 주제마다 앞의 질문부터 이만큼만 먼저 조사한다 (questions_per_subtopic 기본값)
+INVESTIGATED_QUESTIONS = 2
+
+REWRITE_REQUEST = """요청 항목 중 다음을 묻는 질문이 없습니다: {items}
+각 항목의 이름이 들어간 질문을 알맞은 하위 주제의 **맨 앞 두 질문 안에** 넣어 계획 전체를 다시 작성하세요.
+'설비투자 규모'처럼 설비투자와 규모를 함께 쓴 질문, 업계 비교, 순이익률 질문은 지워집니다. 설비투자는 '설비투자 내역과 투자 대상'처럼 물으세요."""
+
+
+def missing_items(items: list[RequestedItem], brief: Brief) -> list[str]:
+    """요청 항목 가운데, 지원 범위 필터까지 거친 뒤 먼저 조사할 질문에 이름이 없는 것."""
+    asked = squash(" ".join(q for s in brief.subtopics for q in s.questions[:INVESTIGATED_QUESTIONS]))
+    return [item.name for item in items
+            if (names := item_names(item)) and not any(name in asked for name in names)]
+
+
+async def _cover_requested(llm, messages, draft: BriefDraft, clarify: ClarifyResult,
+                           template: tuple[dict, ...]) -> Brief:
+    """빠진 요청 항목이 있으면 계획을 한 번만 다시 받고, 그래도 빠지면 계획서에 알린다.
+
+    요청 항목 목록은 계획서에 남겨 보고서를 쓸 때도 빠졌는지 확인한다.
+    """
+    items = {"requested_items": draft.requested_items}
+    brief = build_brief(draft, clarify, template)
+    missing = missing_items(draft.requested_items, brief)
+    if not missing:
+        return brief.model_copy(update=items)
+    retry = [*messages, AIMessage(draft.model_dump_json()),
+             HumanMessage(REWRITE_REQUEST.format(items=", ".join(missing)))]
+    try:
+        rewritten = build_brief(await ainvoke_structured(llm, retry, BriefDraft), clarify, template)
+    except OutputParseError:
+        pass  # 처음 계획을 그대로 쓴다
+    else:
+        # 처음 뽑은 항목 목록으로 다시 확인해, 목록에서 빼는 것으로는 통과하지 못하게 한다
+        left = missing_items(draft.requested_items, rewritten)
+        if len(left) < len(missing):
+            brief, missing = rewritten, left
+    if missing:
+        note = f"요청한 항목 중 {', '.join(missing)}을(를) 직접 묻는 질문이 계획에 없습니다."
+        items["notes"] = [*brief.notes, note]
+    return brief.model_copy(update=items)
+
+
 # ─────────────────────────── 노드 ───────────────────────────
 
 
@@ -230,10 +279,12 @@ async def brief_node(state: ResearchState, config: RunnableConfig) -> Command[Li
     try:
         draft = await ainvoke_structured(llm, messages, BriefDraft)
     except OutputParseError as e:
-        draft = None  # 기본 질문으로 진행 (데모 중 멈추지 않게)
+        # 기본 질문으로 진행 (데모 중 멈추지 않게)
         errors.append(f"brief: LLM 초안 실패, 기본 질문 사용 — {e}")
+        brief = build_brief(None, clarify, template)
+    else:
+        brief = await _cover_requested(llm, messages, draft, clarify, template)
 
-    brief = build_brief(draft, clarify, template)
     update: dict = {"brief": brief, "round": 1, "step": "brief"}
     if errors:
         update["errors"] = errors

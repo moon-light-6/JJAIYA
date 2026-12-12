@@ -70,6 +70,19 @@ class SubTopic(BaseModel):
     changes: list[dict] = Field(default_factory=list)
 
 
+class RequestedItem(BaseModel):
+    """사용자 요청에 이름이 나온 조사 대상. 계획과 보고서에서 빠지지 않았는지 확인할 때 쓴다."""
+
+    name: str = Field(
+        description="관심 영역에서 조사해 달라고 한 대상. '원인'·'규모'·'위험' 같은 말을 뺀 짧은 명사. "
+                    "예: '설비투자 규모' → 설비투자, '배당 여력' → 배당",
+    )
+    aliases: list[str] = Field(
+        default_factory=list,
+        description="공시나 질문에 대신 쓰이는 같은 뜻의 이름. 예: 설비투자 → CapEx, 미청구공사 → 계약자산",
+    )
+
+
 class Brief(BaseModel):
     """brief 노드 출력: 조사 계획서. (open_deep_research의 ResearchQuestion을 구조화)"""
 
@@ -81,6 +94,7 @@ class Brief(BaseModel):
     subtopics: list[SubTopic] = Field(min_length=1)
     focus: list[str] = Field(default_factory=list, description="사용자가 특히 요청한 관심 영역")
     notes: list[str] = Field(default_factory=list, description="조사 범위의 한계. 예: 2023~2024년 자료 없음")
+    requested_items: list[RequestedItem] = Field(default_factory=list)
 
 
 class EvidenceRef(BaseModel):

@@ -142,6 +142,14 @@ class MockBackend:
         """모의 응답으로 F의 업무 전달을 검증한다."""
         return await departments.writing(self, run)
 
+    async def revise(self, run, verification):
+        """E의 지적을 F가 보고서에 한 번 반영한다."""
+        await departments.revising(self, run, verification)
+
+    async def _revise_tools(self, run, target, issues):
+        """모의 보고서는 고치지 않는다. (반영 내역, 버린 내역)"""
+        return [], []
+
     async def meeting(self, run, stage):
         """실제와 같은 회의 엔진에서 모의 발언을 생성한다."""
         return await departments.meeting(self, run, stage)
@@ -451,11 +459,22 @@ class LiveBackend(MockBackend):
             from .fact_ledger import add_covenant_lines, covenant_lines
             report = add_covenant_lines(result.update['report'], covenant_lines(
                 run.fact_ledger.get(target.key, []), run.evidences.get(target.key, []), target.fiscal_year))
-            from .report_additions import add_borrowing_notes, add_capex_section, borrowing_notes
+            from .report_additions import add_borrowing_notes, add_capex_section, add_profit_changes, borrowing_notes
+            report = add_profit_changes(report, run.fact_ledger.get(target.key, []), target.fiscal_year)
             report = add_borrowing_notes(report, borrowing_notes(
                 run.fact_ledger.get(target.key, []), run.evidences.get(target.key, []), target.fiscal_year))
             reports[target.key] = add_capex_section(report, capex)
         return reports
+
+    async def _revise_tools(self, run: OfficeRun, target, issues: list[dict]):
+        """작성 모델이 지적을 반영한 문장 중 근거 확인을 통과한 것만 초안에 넣는다."""
+        from fin_research.llm.router import get_llm_for_role
+        from .review_fixes import revise_draft
+        key = target.key
+        run.drafts[key], run.report_checks[key], applied, rejected = await revise_draft(
+            get_llm_for_role('writer', budget=self.budget), run.drafts[key], run.report_checks[key], issues,
+            run.evidences.get(key, []), run.fact_ledger.get(key, []), target.fiscal_year)
+        return applied, rejected
 
     async def _capex_table(self, run: OfficeRun, target) -> str:
         """설비투자를 물었으면 현금흐름표의 취득액 표를 만든다."""

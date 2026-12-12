@@ -341,6 +341,8 @@ class OfficeService:
                     run.drafts = await self.action(run, 'writing', '검증된 자료로 보고서 작성·편집', lambda: backend.write(run))
                     run.status = 'verifying'
                 final = await self.guarded(run, backend, 'report', write)
+                # 검증 AI가 보고서에서 찾은 문제는 한 번 고친다. 코드의 근거 확인을 통과한 문장만 바뀐다.
+                await backend.revise(run, final)
                 # 해결되지 않은 회의 권고는 최종 결과에서 사라지지 않게 남긴다.
                 if not pending:
                     final.issues.extend(recommendations)

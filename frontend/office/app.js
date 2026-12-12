@@ -173,6 +173,8 @@ function eventText(e, run) {
     case 'research_skipped': return (e.agent_id || '조사 담당') + ' 재실행 생략: ' + e.reason;
     case 'research_requested': return '부족한 근거에 대해 추가 조사를 요청했습니다.';
     case 'agent_reply_skipped': return 'AI 답변을 처리하지 못해 건너뛰고 계속 진행합니다. (' + e.error_type + ')';
+    case 'review_applied': return '검증 지적을 반영해 보고서 문장 ' + number(e.applied?.length) + '개를 고치거나 더했습니다.' +
+      (e.rejected?.length ? ' 근거 확인을 통과하지 못한 수정 ' + number(e.rejected.length) + '개는 버렸습니다.' : '');
     case 'meeting_failed': return '회의 답변을 처리하지 못해 회의 권고 없이 계속 진행합니다. (' + e.error_type + ')';
     case 'execution_stopped': return statusNames[e.status] || '실행이 중단되었습니다.';
     case 'agent_task_started': case 'task_started': return actor + ' 업무를 시작했습니다.' + (e.work ? ' ' + e.work : '');

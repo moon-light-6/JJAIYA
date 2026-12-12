@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage
 from fin_research.research.nodes.writer import READER_CONCLUSION_MAX_SENTENCES, write_checked
 from fin_research.verify.accounts import AccountStore
 from sai_research_office.backends import LiveBackend, narrative_only
-from sai_research_office.report_additions import (add_borrowing_notes, add_capex_section, asks_capex,
+from sai_research_office.report_additions import (add_borrowing_notes, add_capex_section, add_profit_changes, asks_capex,
                                                   borrowing_notes, capex_rows, capex_section)
 
 CONTEXT = SimpleNamespace(corp_code='00872984', scope='consolidated', year=2025, rcept_no='20260318001024')
@@ -115,3 +115,49 @@ def test_conclusion_with_fact_tags_after_sentences_is_kept():
     assert warning is None
     assert text.startswith('상환 부담이 있습니다.')
     assert '3,111' not in text
+
+
+def _rate(label, value, *sources):
+    return {'label': label, 'value': value, 'unit': '%', 'source_ids': list(sources), 'verification': 'verified',
+            'context': {'year': 2025}}
+
+
+RATES = [_rate('매출액 증감률', '36.5700', 'S16'), _rate('영업이익 증감률', '-4.6900', 'S17'),
+         _rate('영업이익률', '18.89', 'S14')]
+
+
+def test_missing_growth_rates_are_written_at_the_top_of_the_profit_section():
+    report = '## 수익성\n\n부분 확인된 결과입니다.\n\n매출액은 100원입니다.\n\n## 리스크\n\n없음\n'
+    assert add_profit_changes(report, RATES, 2025) == (
+        '## 수익성\n\n부분 확인된 결과입니다.\n\n전년 대비 매출액은 36.57% 증가했습니다 [S16]. '
+        '전년 대비 영업이익은 4.69% 감소했습니다 [S17]. 2025년 영업이익률은 18.89%입니다 [S14].\n\n'
+        '매출액은 100원입니다.\n\n## 리스크\n\n없음\n')
+
+
+def test_rates_the_writer_already_gave_are_not_repeated():
+    report = '## 수익성\n\n매출은 36.57% 늘고 영업이익은 4.69% 줄었으며 영업이익률은 18.89%입니다.\n'
+    assert add_profit_changes(report, RATES, 2025) == report
+    assert add_profit_changes('## 리스크\n\n없음\n', RATES, 2025) == '## 리스크\n\n없음\n'
+
+
+def _amount_fact(label, value, *sources):
+    return {'label': label, 'value': value, 'unit': '원', 'source_ids': list(sources), 'verification': 'verified',
+            'context': {'year': 2025}}
+
+
+def test_the_change_in_operating_margin_is_written_with_sales_and_cost_growth():
+    ledger = [_amount_fact('매출액', '820', 'S1'), _amount_fact('매출액 증감액', '220', 'S2'),
+              _amount_fact('영업이익', '155', 'S3'), _amount_fact('영업이익 증감액', '27', 'S4'),
+              _rate('영업이익률', '18.9024', 'S5'), _rate('매출액 증감률', '36.6667', 'S6'),
+              _rate('매출원가 증감률', '50.0900', 'S7'), _rate('영업이익 증감률', '21.0938', 'S8')]
+    report = '## 수익성\n\n영업이익 증감률은 21.09%이고 영업이익률은 18.90%입니다.\n'
+    assert add_profit_changes(report, ledger, 2025) == (
+        '## 수익성\n\n영업이익률은 전년 21.33%에서 2025년 18.90%로 낮아졌습니다 [S1] [S3] [S2] [S4] [S5]. '
+        '같은 기간 매출액은 36.67% 증가했고 매출원가는 50.09% 증가했습니다 [S6] [S7].\n\n'
+        '영업이익 증감률은 21.09%이고 영업이익률은 18.90%입니다.\n')
+
+
+def test_revenue_growth_is_worked_out_when_research_did_not_look_it_up():
+    ledger = [_amount_fact('매출액', '953', 'S1'), _amount_fact('매출액 증감액', '-47', 'S1', 'S2')]
+    assert add_profit_changes('## 수익성\n\n매출이 줄었습니다.\n', ledger, 2025) == (
+        '## 수익성\n\n전년 대비 매출액은 4.70% 감소했습니다 [S1] [S2].\n\n매출이 줄었습니다.\n')

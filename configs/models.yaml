@@ -60,7 +60,8 @@ models:
     model: claude-haiku-5-5   # .env의 ANTHROPIC_MODEL이 있으면 그 값이 우선
     model_env: ANTHROPIC_MODEL
     supports_temperature: false   # 이 모델은 temperature 지정을 거부한다 (역할의 temperature도 무시)
-    max_tokens: 4096
+    max_tokens: 16000             # 생각 토큰도 이 한도에 들어간다. 8192에서는 생각만 하다 빈 응답이 났다
+    min_max_tokens: 16000         # 역할이 더 작은 한도(office_agent·writer 8192)를 줘도 이만큼은 확보한다
     timeout: 120
     max_retries: 2
 

@@ -6,6 +6,7 @@ import re
 from pydantic import ValidationError
 
 from ai_world.aiworld24.organization_engine import OrganizationPermissionError
+from fin_research.llm.budget import BudgetExceeded
 from fin_research.llm.output_parser import OutputParseError
 from .agents import AgentRuntime
 from .models import Issue, Verification
@@ -216,6 +217,38 @@ async def writing(backend, run):
         run.department_reports.append({'agent_id': 'F', 'revision': run.revision,
                                        'round': run.research_round, **report})
     return drafts
+
+
+REVISED_MARK = '[보고서에 반영함·재검토 전]'
+PARTLY_REVISED_MARK = '[일부만 반영함·재검토 전]'  # 지적에 대한 수정 중 일부가 근거 확인을 통과하지 못함
+
+
+async def revising(backend, run, verification):
+    """E가 보고서에서 지적한 문제를 F가 한 번 고친다. 실패해도 검증을 통과한 보고서는 그대로 남는다."""
+    team = runtime_for(backend, run)
+    review = (verification.details.get('guard_llm') or {}).get('issues', [])
+    marks = {}
+    for target in run.request.targets:
+        issues = [i for i in review if i.get('found_in') != 'agent_statement'
+                  and i.get('target_key') in (None, '', target.key)]
+        if not issues or target.key not in run.report_checks:
+            continue
+        try:
+            outcome = await optional_reply(team, 'revise_report', lambda: team.task(
+                'F', 'revise_report', lambda: backend._revise_tools(run, target, issues)))
+        except BudgetExceeded as exc:
+            team.emit('agent_reply_skipped', phase='revise_report', error_type=type(exc).__name__)
+            break
+        if outcome is None:
+            continue
+        applied, rejected = outcome
+        team.emit('review_applied', target_key=target.key, applied=applied, rejected=rejected)
+        dropped = {r['issue'] for r in rejected}
+        for number in {a['issue'] for a in applied}:
+            issue = issues[number - 1]
+            marks[issue['code'], issue['detail']] = PARTLY_REVISED_MARK if number in dropped else REVISED_MARK
+    verification.issues = [i.model_copy(update={'detail': f'{marks[i.code, i.detail]} {i.detail}'})
+                           if (i.code, i.detail) in marks else i for i in verification.issues]
 
 
 async def meeting(backend, run, stage):

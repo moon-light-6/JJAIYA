@@ -23,6 +23,8 @@ from fin_research.research.state import Brief, Finding, OutlineSection, Research
 from fin_research.tools.financial_catalog import CATALOG
 from fin_research.research.text_checks import citations_in, numbers_in
 from fin_research.research.cited_writing import TRAILING_FACTS, source_lines, write_cited
+from fin_research.research.request_coverage import (drop_denials, home_topics, missing_requests, missing_statements,
+                                                    summary_additions, add_prior_year)
 
 
 # 검사
@@ -225,8 +227,13 @@ def statements_section(findings: list[Finding]) -> str:
             continue
         lines += ["", f"### {STATEMENT_ORDER.get(sj_div, '기타')}", "",
                   f"| 계정 | {context.year}년 | DART 계정명 | 출처 |", "|---|---:|---|---|"]
+        shown = set()
         for number in groups[sj_div]:
             label = CATALOG.get(number.metric, {}).get("label", number.metric.removeprefix("account:"))
+            # 기본 지표와 추가 조회 계정이 같은 값을 가리키면 한 줄만 싣는다
+            if (label, Decimal(number.value)) in shown:
+                continue
+            shown.add((label, Decimal(number.value)))
             ids = ", ".join(dict.fromkeys(number.source_ids))
             lines.append(f"| {label} | {_won_text(number.value)} | {number.account_name or '-'} | "
                          f"{f'[{ids}]' if ids else '-'} |")
@@ -331,6 +338,10 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         checks.extend(result.records)
         return result.text or if_empty, result.warning
 
+    # 같은 항목이 여러 절에 반복되지 않게, 그 항목을 물은 주제의 절에서만 쓰게 한다
+    covered = {i for s in body if s.evidence_ids for i in s.subtopic_ids}
+    homes = home_topics(brief.requested_items, [t for t in brief.subtopics if t.id in covered])
+
 # ① 주제 섹션: 근거가 있는 섹션만 동시에 LLM
     async def body_section(section: OutlineSection)-> tuple[str,str,str | None]:
         findings = findings_of(section)
@@ -339,10 +350,17 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         source = section_source(findings)
         section_facts=[f for f in facts if set(f['source_ids'])<=set(section.evidence_ids)]
         if section_facts:source+='\n\n[검증된 사실]\n'+fact_source(section_facts)
+        elsewhere = [name for name, topic in homes.items() if topic not in section.subtopic_ids]
+        if elsewhere and chunks is not None:
+            source += f"\n\n[다른 절에서 다루는 항목] {', '.join(elsewhere)}. 이 절에는 이 항목의 내용을 쓰지 않습니다."
         fallback = "\n".join(f.summary for f in findings)
         if chunks is not None and llm is not None:
             lines = source_lines(source, [e for e in chunks if e['evidence_id'] in section.evidence_ids])
-            text, warning = await cited(section.title, source, lines, section_facts, year_numbers)
+            text, warning = await cited(section.title, source, lines, section_facts, year_numbers,
+                                        memo="\n".join(f.summary for f in findings))
+            # 올해 값만 쓰면 크게 달라진 것이 안 보이므로, 작성 AI가 뺀 작년 값 조사 문장을 함께 넣는다
+            text = add_prior_year(text, [c['text'] for f in findings for q in f.question_results
+                                         for c in q.sentence_checks if c['passed']], max(brief.years))
         else:
             text, warning = await write_checked(llm, system, section.title, source, set(section.evidence_ids),
                                                 fallback, brief.company, years,fact_ledger=section_facts) if llm is not None else (fallback, None)
@@ -359,6 +377,47 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
         written[title] = text
         if warning:
             warnings.append(warning)
+
+    # 요청 항목의 조사 내용이 본문에서 빠졌으면 작성 AI에게 그 부분을 더 쓰게 하고, 그래도 빠지면 조사 문장을 그대로 붙인다
+    section_of = {i: s.title for s in body for i in s.subtopic_ids}
+    notes = [(f.subtopic_id, c) for f in latest.values() if f.subtopic_id in section_of
+             for q in f.question_results for c in q.sentence_checks]
+
+    topics = {t.id: " ".join([t.title, *t.questions, *(n['text'] for i, n in notes if i == t.id)])
+              for t in brief.subtopics if t.id in section_of}
+
+    def gaps():
+        report = "\n".join([*(written[s.title] for s in body), table])
+        return (missing_requests(brief.requested_items, notes, report)
+                + missing_statements(brief.requested_items, chunks, topics, report))
+
+    restored = []
+    if chunks is not None and (found := gaps()):
+        restored = [item for item, _ in found]
+        picked: dict[str, dict[str, dict]] = {}
+        for _, related in found:
+            for topic, note in related:
+                picked.setdefault(section_of[topic], {})[note['text']] = note
+        for title, wanted in picked.items() if llm is not None else ():
+            memo = "\n".join(wanted)
+            cited_ids = set(re.findall(r'\bS\d+\b', memo))
+            source = (f"[이미 쓴 글]\n{written[title]}\n\n[빠진 조사 내용] 사용자가 요청한 항목인데 위 글에 없습니다. "
+                      f"이 내용을 위 글에 이어 붙일 문장으로만 쓰세요. 이미 쓴 문장은 다시 쓰지 않습니다.\n{memo}")
+            lines = source_lines(memo, [e for e in chunks if e['evidence_id'] in cited_ids])
+            added, warning = await cited(title, source, lines, [], year_numbers, if_empty='', memo=memo)
+            if added:
+                written[title] += f" {added}"
+            if warning:
+                warnings.append(warning)
+        for _, related in gaps():
+            for topic, note in related[:2]:
+                if note['text'] in written[section_of[topic]]:
+                    continue
+                written[section_of[topic]] += f" {note['text']}"
+                checks.append({'section': section_of[topic], 'text': note['text'], 'passed': True, 'reason': '',
+                               'quotes': note.get('quotes', [])})
+        for section in body:
+            written[section.title] = drop_denials(written[section.title], restored)
 
     # ② 요약·결론: 검사를 통과한 섹션 문장만 입력으로
     done = [s for s in body if s.evidence_ids]
@@ -394,6 +453,11 @@ async def writer_node(state:ResearchState,config:RunnableConfig)->Command[Litera
                 allowed_numbers={str(y) for y in brief.years},  # "2025년"은 금액이 아니라 분석 연도
                 max_sentences=(READER_CONCLUSION_MAX_SENTENCES if reader else CONCLUSION_MAX_SENTENCES) if conclusion else None,
                 fact_ledger=facts) if llm is not None else (fallback, None)
+        if restored:
+            text = drop_denials(text, restored)
+        if not conclusion and chunks is not None:
+            text = ' '.join([text, *summary_additions(brief.requested_items, text,
+                                                      [written[s.title] for s in done])])
         if partial:
             text += f"\n\n일부만 확인한 주제: {', '.join(partial)}. 전체 조사 완료를 의미하지 않습니다."
         written[title] = text

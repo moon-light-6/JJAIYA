@@ -150,9 +150,13 @@ def ledger_table(facts):
     """보고서에 실제 검증한 수치와 근거를 결정론적 표로 포함한다."""
     if not facts:return ''
     lines=['## 검증된 수치 장부','','| 사실 ID | 항목 | 값·출처 | 기준 |','|---|---|---|---|']
+    shown=set()
     for f in facts:
         c=f['context'];basis=f"{c['year']}년 · {'연결' if c['scope']=='consolidated' else '별도'} · {c['rcept_no']}"
-        lines.append(f"| {f['id']} | {f['label'].replace('|','/')} | {render_fact(f)} | {basis} |")
+        row=(f['label'].replace('|','/'),render_fact(f),basis)
+        if row in shown:continue  # 같은 값을 두 주제에서 조회한 경우
+        shown.add(row)
+        lines.append(f"| {f['id']} | {row[0]} | {row[1]} | {basis} |")
     if any(f['label']=='ROE' for f in facts):
         lines+=['','ROE = 당기순이익 / 기초·기말 평균 자본총계']
     if any(f['label']=='현금및현금성자산 증감액' for f in facts):

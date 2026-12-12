@@ -2,10 +2,12 @@
 
 - 설비투자를 물었는데 AI가 금액을 빠뜨린 경우: DB 현금흐름표의 취득액 표를 넣는다.
 - 재무상태표의 '단기차입금'이 실제로는 여러 차입금의 합계인 경우: 주석에서 구성을 찾아 표 밑에 적는다.
+- 수익성 절에 매출·영업이익 증감률이나 영업이익률의 변화가 빠진 경우: 검증된 수치로 문장을 써 넣는다.
 """
 from __future__ import annotations
 
 import re
+from decimal import ROUND_HALF_UP, Decimal
 
 from fin_research.tools.financial_account_tool import _amount
 from fin_research.verify.accounts import SCOPE_TO_FS_DIV, normalize_name
@@ -120,3 +122,83 @@ def add_borrowing_notes(report: str, notes: list[str]) -> str:
     end = start + 1 + following.start() if following else len(report)
     block = '\n\n'.join(notes)
     return f'{report[:end].rstrip()}\n\n{block}\n{report[end:]}'
+
+
+# (검증된 사실의 이름, 보고서에 쓰는 문장의 앞부분)
+_PROFIT_CHANGES = (('매출액 증감률', '전년 대비 매출액은'), ('영업이익 증감률', '전년 대비 영업이익은'),
+                   ('영업이익률', '{year}년 영업이익률은'))
+
+
+def add_profit_changes(report: str, ledger: list[dict], year: int) -> str:
+    """수익성 절에 없는 영업이익률 변화와 증감률을 절 맨 앞에 써 넣는다."""
+    head = re.search(r'^## 수익성[ \t]*\n\s*(?:부분 확인된 결과입니다\.\s*)?', report, re.M)
+    if not head:
+        return report
+    section = re.split(r'^## ', report[head.end():], flags=re.M)[0]
+    facts = {f['label']: f for f in ledger
+             if f.get('verification') == 'verified' and f.get('context', {}).get('year') == year}
+    if '매출액 증감률' not in facts and (growth := _revenue_growth(facts)):
+        facts['매출액 증감률'] = growth
+    sentences, said = _margin_change(facts, section, year)
+    for label, lead in _PROFIT_CHANGES:
+        fact = facts.get(label)
+        if fact is None or label in said:
+            continue
+        value = _percent(fact['value'])
+        if f'{abs(value)}%' in section:
+            continue
+        how = f'{value}%입니다' if label == '영업이익률' else f"{abs(value)}% {_direction(value)}했습니다"
+        sentences.append(f'{lead.format(year=year)} {how} {_cited(fact)}.')
+    if not sentences:
+        return report
+    return f"{report[:head.end()]}{' '.join(sentences)}\n\n{report[head.end():]}"
+
+
+def _margin_change(facts: dict, section: str, year: int) -> tuple[list[str], set[str]]:
+    """전년과 올해의 영업이익률, 그리고 같은 기간 매출·원가의 움직임. (문장들, 이미 말한 항목)
+
+    전년 값은 올해 금액에서 증감액을 빼서 구한다. 원인이라고 단정하지 않고 숫자만 나란히 둔다.
+    """
+    needed = ('매출액', '영업이익', '매출액 증감액', '영업이익 증감액', '영업이익률')
+    if any(label not in facts for label in needed):
+        return [], set()
+    revenue, profit, revenue_change, profit_change = (Decimal(str(facts[label]['value'])) for label in needed[:4])
+    if revenue - revenue_change <= 0:
+        return [], set()
+    prior = _percent((profit - profit_change) / (revenue - revenue_change) * 100)
+    current = _percent(facts['영업이익률']['value'])
+    if prior == current or f'{prior}%' in section:
+        return [], set()
+    how = '낮아졌습니다' if current < prior else '높아졌습니다'
+    sentences = [f'영업이익률은 전년 {prior}%에서 {year}년 {current}%로 {how} '
+                 f"{_cited(*(facts[label] for label in needed))}."]
+    said = {'영업이익률'}
+    growth, cost = facts.get('매출액 증감률'), facts.get('매출원가 증감률')
+    if growth and cost:
+        up, spent = _percent(growth['value']), _percent(cost['value'])
+        sentences.append(f"같은 기간 매출액은 {abs(up)}% {_direction(up)}했고 매출원가는 "
+                         f"{abs(spent)}% {_direction(spent)}했습니다 {_cited(growth, cost)}.")
+        said.add('매출액 증감률')
+    return sentences, said
+
+
+def _revenue_growth(facts: dict) -> dict | None:
+    """조사에서 증감률을 조회하지 않았으면 매출액과 증감액으로 구한다."""
+    if '매출액' not in facts or '매출액 증감액' not in facts:
+        return None
+    revenue, change = (Decimal(str(facts[label]['value'])) for label in ('매출액', '매출액 증감액'))
+    if revenue - change <= 0:
+        return None
+    return {'value': change / (revenue - change) * 100, 'source_ids': facts['매출액 증감액']['source_ids']}
+
+
+def _percent(value) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal('0.01'), ROUND_HALF_UP)
+
+
+def _direction(value: Decimal) -> str:
+    return '감소' if value < 0 else '증가'
+
+
+def _cited(*facts: dict) -> str:
+    return ' '.join(f'[{i}]' for i in dict.fromkeys(i for f in facts for i in f['source_ids']))

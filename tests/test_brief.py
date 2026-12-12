@@ -189,6 +189,63 @@ class TestBriefNode(unittest.TestCase):
         self.assertEqual(cashflow.metrics, ["영업활동현금흐름", "CAPEX"])
         self.assertEqual(budget.summary()["by_role"]["brief"]["calls"], 2)
 
+    def plan_json(self, cashflow_questions, items=(("설비투자", []),)):
+        return json.dumps({
+            "objective": "분석",
+            "requested_items": [{"name": name, "aliases": aliases} for name, aliases in items],
+            "subtopics": [{"id": "cashflow", "questions": [f"{COMPANY}의 2025년 {q}" for q in cashflow_questions]}],
+        }, ensure_ascii=False)
+
+    def run_plan(self, *responses):
+        budget = Budget()
+        out = self.run_node({"clarify": clarify_result()}, self.factory(*responses),
+                            {"configurable": {"budget": budget}})
+        return out.update["brief"], budget.summary()["by_role"]["brief"]["calls"]
+
+    def test_covered_request_is_not_rewritten(self):
+        plan, calls = self.run_plan(self.plan_json(["설비투자 내역은?", "현금 사용처는?"]))
+        self.assertEqual(calls, 1)
+        self.assertEqual(plan.notes, [])
+
+    def test_alias_and_parentheses_count_as_covered(self):
+        items = (("미청구공사(계약자산)", []), ("우발부채", ["우발채무"]))
+        plan, calls = self.run_plan(self.plan_json(["계약 자산 변동은?", "우발채무는?"], items))
+        self.assertEqual((calls, plan.notes), (1, []))
+
+    def test_missing_request_item_rewrites_plan_once(self):
+        first = self.plan_json(["영업활동 변동 원인은?", "현금 증감은?"])
+        second = self.plan_json(["영업활동 변동 원인은?", "설비투자 내역은?"])
+        plan, calls = self.run_plan(first, second)
+        self.assertEqual(calls, 2)
+        self.assertEqual(plan.subtopics[2].questions[1], f"{COMPANY}의 2025년 설비투자 내역은?")
+        self.assertEqual(plan.notes, [])
+
+    def test_item_only_in_later_question_counts_as_missing(self):
+        late = self.plan_json(["영업활동 변동 원인은?", "현금 증감은?", "설비투자 내역은?"])
+        fixed = self.plan_json(["설비투자 내역은?", "현금 증감은?"])
+        _, calls = self.run_plan(late, fixed)
+        self.assertEqual(calls, 2)
+
+    def test_question_removed_by_support_filter_is_asked_again(self):
+        filtered = self.plan_json(["설비투자 규모는?", "영업활동 변동 원인은?", "현금 증감은?"])
+        fixed = self.plan_json(["설비투자 내역은?", "영업활동 변동 원인은?"])
+        plan, calls = self.run_plan(filtered, fixed)
+        self.assertEqual(calls, 2)
+        self.assertIn(f"{COMPANY}의 2025년 설비투자 내역은?", plan.subtopics[2].questions)
+
+    def test_still_missing_item_is_noted_even_if_dropped_from_the_list(self):
+        first = self.plan_json(["영업활동 변동 원인은?", "현금 증감은?"])
+        second = self.plan_json(["영업활동 변동 원인은?", "현금 증감은?"], items=())
+        plan, calls = self.run_plan(first, second)
+        self.assertEqual(calls, 2)
+        self.assertEqual(plan.notes, ["요청한 항목 중 설비투자을(를) 직접 묻는 질문이 계획에 없습니다."])
+
+    def test_unreadable_rewrite_keeps_first_plan(self):
+        first = self.plan_json(["영업활동 변동 원인은?", "현금 증감은?"])
+        plan, _ = self.run_plan(first, "몰라", "몰라", "몰라")
+        self.assertEqual(plan.subtopics[2].questions[1], f"{COMPANY}의 2025년 현금 증감은?")
+        self.assertIn("설비투자", plan.notes[0])
+
     def test_llm_failure_continues_with_defaults_and_records_error(self):
         out = self.run_node({"clarify": clarify_result()}, self.factory("몰라", "몰라", "몰라"))
         self.assertEqual([s.id for s in out.update["brief"].subtopics], TEMPLATE_IDS)

@@ -145,6 +145,12 @@ class OfficeRun(Contract):
     budget_offset: dict[str, float] = Field(default_factory=dict)  # 마지막 보고서 보완 요청 시점의 사용량
     error: dict | None = None
 
+    @model_validator(mode='before')
+    @classmethod
+    def drop_removed_fields(cls, data):
+        """지금은 없는 작성 계획 단계의 기록이 남은 실행도 불러온다."""
+        return {k: v for k, v in data.items() if k != 'writing_plans'} if isinstance(data, dict) else data
+
     def limit(self, name: str):
         """요청의 한도는 조사 대상 하나 기준이라 대상 수만큼 늘린다.
 
