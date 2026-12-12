@@ -132,6 +132,14 @@ class MockBackend:
         """모의 응답으로 F의 업무 전달을 검증한다."""
         return await departments.writing(self, run)
 
+    async def revise(self, run, verification):
+        """보고서 Guard 통과 뒤의 사후 수정 지점. 초안이 바뀌면 service.recheck가 report_revision으로 재검증한다.
+
+        통합 브랜치는 문장별 근거 확인(report_checks) 기반 사후 수정을 제거하고, 보고서 Guard 실패 시
+        F 재작성(guarded 재시도)으로 고친다. 그래서 기본 구현은 초안을 바꾸지 않으며 재검증은 생략 기록만 남긴다.
+        """
+        return None
+
     async def meeting(self, run, stage):
         """실제와 같은 회의 엔진에서 모의 발언을 생성한다."""
         return await departments.meeting(self, run, stage)
@@ -313,8 +321,10 @@ class LiveBackend(MockBackend):
                 if assigned != item['evidence_id']:
                     raise ValueError('저장된 근거 번호와 재구성한 번호가 다릅니다.')
             self.registries[target.key] = registry
+        # 조사기가 마지막 라운드를 Office의 조사 라운드 한도와 같게 판단하게 한다(budget.yaml 값과 어긋나지 않게).
         return run_config(self.budget, self.registries[target.key], research_rcept_no=target.rcept_no,
-                          research_session_id=f'{run.run_id}:{run.revision}:{target.key}')
+                          research_session_id=f'{run.run_id}:{run.revision}:{target.key}',
+                          max_rounds=run.request.max_research_rounds)
 
     async def _collect_tools(self, run: OfficeRun, selected: dict[str, list[str]]) -> None:
         """상위 조직의 업무를 기존 다중 도구 Researcher에 전달하고 이전 검색 이력을 보존한다."""
@@ -330,8 +340,7 @@ class LiveBackend(MockBackend):
             if target.key not in self.researchers:
                 self.researchers[target.key] = make_loop_researcher(
                     search_tools=data.search_tools, account_tool=data.account_tool, source_format='xml',
-                    xml_version=data.xml_version, questions_per_subtopic=run.request.questions_per_topic,
-                    loop_rounds=run.request.loop_rounds,
+                    xml_version=data.xml_version, **researcher_options(run),
                     progress=lambda message, key=target.key: self.emit('tool_progress', target_key=key, message=str(message)))
             researcher = self.researchers[target.key]
             brief = Brief.model_validate(run.plans[target.key])
@@ -523,6 +532,12 @@ class LiveBackend(MockBackend):
             from .verification_notes import render_notes
             reports[target.key] = result.update['report'] + '\n' + render_notes(review_notes)
         return reports
+
+
+def researcher_options(run: OfficeRun) -> dict:
+    """Office 요청의 조사 설정을 조사기 설정으로 옮긴다. 라운드 한도는 config()의 max_rounds로 따로 전달한다."""
+    return {'questions_per_subtopic': run.request.questions_per_topic, 'loop_rounds': run.request.loop_rounds,
+            'final_round_limit': run.request.final_round_limit}
 
 
 def make_backend(mode: str):

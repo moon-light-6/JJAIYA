@@ -7,7 +7,7 @@ import json
 
 from pydantic import ValidationError
 from fin_research.research.state import Brief
-from .models import Issue, Verification, now
+from .models import MAX_QUESTIONS_PER_TOPIC, Issue, Verification, now
 from .departments import runtime_for, optional_reply, review_unavailable
 from .agents import REVIEW_SCOPES
 from .retry_policy import normalize_issue
@@ -16,6 +16,30 @@ from .verification_policy import advisory
 
 class GuardRejected(RuntimeError):
     """한 번 보완 후에도 오류가 남으면 다음 단계 실행과 승인을 막는다."""
+
+
+# 수정 후 재검증(report_revision)도 최종 보고서를 대상으로 같은 검사 경로(final=True)를 사용한다.
+REPORT_STAGES = ('report', 'report_revision')
+
+
+def blocks(issue: Issue, stage: str) -> bool:
+    """수집 단계의 '추가 검색 가능'과 '진행 금지'를 분리한다. 실제 오류·필수 누락만 차단한다."""
+    return issue.severity == 'blocking' or (stage != 'collection' and issue.retryable)
+
+
+def planned_questions(topic, plan) -> list[str]:
+    """주제당 질문 수 상한 계산 대상. 템플릿이 코드로 고정해 넣는 점검 질문(sweep_questions)은 제외한다.
+
+    점검 질문은 B의 계획 크기와 무관하게 주제마다 정해진 수만 붙고, 조사 호출량은
+    조사기의 라운드별·마지막 라운드 질문 수 상한(questions_per_subtopic, final_round_limit)이 따로 제한한다.
+    """
+    from fin_research.research.nodes.brief import format_years, load_template, sweep_questions, _with_company
+    spec = next((s for s in load_template() if s['id'] == topic.id), None)
+    if spec is None:
+        return list(topic.questions)
+    fixed = {_with_company(q, plan.company) for q in
+             sweep_questions(spec, plan.company, format_years(plan.years), plan.scope)}
+    return [q for q in topic.questions if q not in fixed]
 
 
 def plan_checks(run) -> Verification:
@@ -39,6 +63,8 @@ def plan_checks(run) -> Verification:
                 raise ValueError('필수 설명 주제가 계획에 없습니다.')
             if any(not (s.questions or s.db_items or s.db_ratios or s.account_items or s.changes) or any(not q.strip() for q in s.questions) for s in plan.subtopics):
                 raise ValueError('실행할 업무 누락')
+            if any(len(planned_questions(s, plan)) > MAX_QUESTIONS_PER_TOPIC for s in plan.subtopics):
+                raise ValueError('주제당 조사 질문 수 초과')  # 마지막 라운드 호출량이 계획 크기에 비례하지 않게 막는다
             from fin_research.research.loop.planner import ResearchPlan
             for topic in plan.subtopics:
                 if topic.db_items or topic.db_ratios or topic.account_items or topic.changes:
@@ -74,7 +100,7 @@ async def inspect(backend, run, stage: str) -> Verification:
             else:
                 result.details['guard_llm'] = review
     else:
-        result = await backend.verify(run, final=stage == 'report')
+        result = await backend.verify(run, final=stage in REPORT_STAGES)
         from .service import audit_links
         result.issues.extend(audit_links(run))
         if stage=='collection' and not any(f.get('evidence_ids') and f.get('summary','').strip()
@@ -82,7 +108,7 @@ async def inspect(backend, run, stage: str) -> Verification:
             result.issues.append(Issue(code='no_usable_result',detail='인용 가능한 조사 결과가 없어 빈 보고서를 생성하지 않습니다.',
                 category='missing_data',severity='blocking'))
         result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
-        if stage == 'report' and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
+        if stage in REPORT_STAGES and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
             result.issues.append(Issue(code='missing_draft', severity='blocking', detail='대상 기업의 보고서가 누락되었습니다.'))
     return result
 
@@ -97,10 +123,7 @@ def record(run, stage, result, emit) -> list[Issue]:
                   for i in (llm or {}).get('issues', [])]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
-    def blocks(issue):
-        # 수집 단계의 '추가 검색 가능'과 '진행 금지'를 분리한다. 실제 오류·필수 누락만 차단한다.
-        return issue.severity=='blocking' or (stage!='collection' and issue.retryable)
-    errors = [i for i in python_issues if blocks(i)] + [i for i in llm_issues if blocks(i)]
+    errors = [i for i in python_issues if blocks(i, stage)] + [i for i in llm_issues if blocks(i, stage)]
     # LLM 오류도 현재 검증 결과와 사람 화면에 남기며 Python 불일치를 제거하지 않는다.
     result.issues.extend(llm_issues)
     result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
@@ -108,10 +131,10 @@ def record(run, stage, result, emit) -> list[Issue]:
     serialized = json.dumps(artifact, ensure_ascii=False, sort_keys=True, default=str)
     entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round,
              'attempt': run.guard_retries.get(f'r{run.revision}:{stage}', 0) + 1,
-             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(blocks(i) for i in python_issues),
+             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(blocks(i, stage) for i in python_issues),
                  'issues': [i.model_dump() for i in python_issues]},
              'llm': {'enabled': run.request.agent_guard_enabled, 'executed': llm is not None,
-                 'passed': not any(blocks(i) for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
+                 'passed': not any(blocks(i, stage) for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
              'passed': not errors, 'artifact_sha256': sha256(serialized.encode()).hexdigest(), 'artifact': artifact}
     run.guard_history.append(entry)
     emit('guard_checked', stage=stage, attempt=entry['attempt'], passed=entry['passed'],

@@ -128,6 +128,12 @@ def _with_company(question: str, company: str) -> str:
     return question if company in question else f"{company} {question}"
 
 
+def sweep_questions(spec: dict, company: str, years_text: str, scope: str) -> list[str]:
+    """템플릿이 코드로 고정해 넣는 점검 질문(sweep_questions)을 계획과 같은 문장으로 만든다."""
+    scope_text = "연결" if scope == "consolidated" else "별도"
+    return [q.format(company=company, years=years_text, scope=scope_text) for q in spec.get("sweep_questions", [])]
+
+
 def build_brief(
     draft: BriefDraft | None, clarify: ClarifyResult, template: tuple[dict, ...]
 ) -> Brief:
@@ -164,8 +170,7 @@ def build_brief(
         defaults = [q.format(company=company, years=years_text, scope=scope_text) for q in spec["default_questions"]]
         questions = _unique(accepted + [q for q in defaults if not blocked.search(q)]) if len(accepted) < 2 else accepted
         # 일반 질문만으로는 경영진 분석·주석 약정·후속사건을 놓치므로 초반 조사에 고정한다.
-        sweeps = [q.format(company=company, years=years_text, scope=scope_text)
-                  for q in spec.get("sweep_questions", [])]
+        sweeps = sweep_questions(spec, company, years_text, clarify.scope)
         questions = _unique(questions[:2] + sweeps + questions[2:])
         subtopics.append(SubTopic(
             id=spec["id"],

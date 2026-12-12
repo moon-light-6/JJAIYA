@@ -143,22 +143,55 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         return list({doc.metadata["chunk_id"]: doc for doc in combined}.values())[:top_k]
 
     def _expand_neighbors(self, seeds, where, limit):
-        """같은 XML·동일 원문 문서의 바로 앞뒤 청크만 제한적으로 확장한다."""
+        """같은 XML·동일 원문 문서의 인접 청크만 제한적으로 확장한다. (청크, 확장의 기준이 된 검색 청크 ID) 목록.
+
+        표 본문 조각은 같은 표·겹치는 구간의 앞뒤 조각만 붙여 현금흐름표의 영업·투자·재무 구간이 섞이지 않게 한다.
+        표 도입 문장·단위만 있는 조각·제목 표처럼 수치 행이 없는 조각은 이어지는 표의 첫 본문 조각까지 찾아간다.
+        표 메타데이터가 없는 예전 색인은 기존처럼 바로 앞뒤 조각을 쓴다.
+        """
+        from fin_research.retrieval.table_header import _is_data_row
         documents = self._documents(where)
         by_id = {doc.metadata["chunk_id"]: doc for doc in documents}
         expanded, known = [], {doc.metadata["chunk_id"] for doc in seeds}
+
+        def body(doc):
+            return "[표 시작]" in doc.page_content and any(_is_data_row(line) for line in doc.page_content.splitlines())
+
+        def sections(doc):
+            return {s.strip() for s in str(doc.metadata.get("table_sections") or "").split(";") if s.strip()}
+
+        def same_table(seed, neighbor):
+            if "table_index" not in seed.metadata or "table_index" not in neighbor.metadata:
+                return True  # 예전 색인: 같은 원문·제목 조건만 확인한다
+            if seed.metadata["table_index"] != neighbor.metadata["table_index"]:
+                return False
+            return not (sections(seed) and sections(neighbor)) or bool(sections(seed) & sections(neighbor))
+
         for seed in seeds:
             identifier = seed.metadata["chunk_id"]
             group, _, suffix = identifier.rpartition("_")
             if not suffix.isdigit():
                 continue
-            for number in (int(suffix) - 1, int(suffix) + 1):
-                key = f"{group}_{number:0{len(suffix)}d}"
+            def at(offset):
+                key = f"{group}_{int(suffix) + offset:0{len(suffix)}d}"
                 neighbor = by_id.get(key)
-                if (neighbor and key not in known
-                        and neighbor.metadata.get("source_file") == seed.metadata.get("source_file")
-                        and neighbor.metadata.get("title") == seed.metadata.get("title")):
-                    expanded.append(neighbor); known.add(key)
+                if (neighbor is None or neighbor.metadata.get("source_file") != seed.metadata.get("source_file")
+                        or neighbor.metadata.get("title") != seed.metadata.get("title")):
+                    return key, None
+                return key, neighbor
+            if body(seed):
+                wanted = [at(offset) for offset in (-1, 1)]
+                wanted = [(key, doc) for key, doc in wanted if doc is not None and same_table(seed, doc)]
+            else:
+                wanted = [at(-1), at(1)]
+                following = wanted[1][1]
+                if following is not None and "[표 시작]" in following.page_content and not body(following):
+                    # 단위·제목만 있는 표 조각 다음의 본문 조각까지 가져온다(예전 색인은 단위 조각에만 단위가 있다).
+                    wanted.append(at(2))
+                wanted = [(key, doc) for key, doc in wanted if doc is not None]
+            for key, neighbor in wanted:
+                if key not in known:
+                    expanded.append((neighbor, identifier)); known.add(key)
                 if len(expanded) >= limit:
                     return expanded
         return expanded
@@ -215,17 +248,21 @@ class XMLDocumentSearchTool(DocumentSearchTool):
         seed_docs = [doc for ranking in ranked for doc, _ in ranking
                      if doc.metadata["chunk_id"] in identifiers]
         neighbors = self._expand_neighbors(seed_docs, where, top_k)
-        for doc in neighbors:
+        origin = {}
+        for doc, seed_id in neighbors:
             key = doc.metadata["chunk_id"]
             if key not in candidates:
                 candidates[key] = result_from_document(doc, 0)
             if key not in identifiers:
                 identifiers.append(key)
+                origin[key] = seed_id
         if any(not key.startswith(prefix) or not candidates[key]["source_file"].startswith(self.target.rcept_no)
                for key in identifiers):
             raise ValueError("XML 검색 결과의 기업 또는 접수번호가 다릅니다.")
         results = [{**candidates[key], "rank": rank, "pdf_page": None, "evidence_id": f"S{rank}",
-                    "rrf_score": scores.get(key, 0), "neighbor_expansion": key not in scores}
+                    # 상위 검색 결과가 아니라 인접 확장으로 추가된 조각(순위 점수가 있어도 확장으로 들어왔으면 표시).
+                    "rrf_score": scores.get(key, 0), "neighbor_expansion": key in origin or key not in scores,
+                    **({"expanded_from": origin[key]} if key in origin else {})}
                    for rank, key in enumerate(identifiers, 1)]
         from fin_research.retrieval.table_header import with_table_header
         texts = {doc.metadata["chunk_id"]: doc.page_content for doc in self._documents(where)}

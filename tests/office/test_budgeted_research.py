@@ -161,7 +161,10 @@ def test_deferred_optional_work_still_reaches_final_e_guard_and_human_approval(t
         result=await service.advance(created.run_id)
         assert result.status=='awaiting_final_approval', result.error
         assert result.research_round==1 and result.drafts
-        assert result.guard_history[-1]['stage']=='report' and result.guard_history[-1]['llm']['executed']
+        # 최종 보고서 Guard 뒤에는 수정 후 재검증(report_revision) 기록이 붙을 수 있다. 마지막 보고서 검증을 본다.
+        final_guard=[g for g in result.guard_history if g['stage']=='report'][-1]
+        assert final_guard['llm']['executed']
+        assert result.guard_history[-1]['stage'] in ('report','report_revision')
         assert any(i.code=='additional_research_deferred' for i in result.verification.issues)
         assert any(q['status']!='draft' for f in result.findings[request.targets[0].key]
                    for q in f.get('question_results',[]))
