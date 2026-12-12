@@ -1,0 +1,157 @@
+{
+  "captured_at_utc": "2026-12-12T13:11:43.692623+00:00",
+  "source_checkout_commit": "9f698589ff7ee8ad088e5f296ef12393fce7b993",
+  "method": "sqlite_backup_api_with_credential_scan",
+  "credential_redactions": 0,
+  "databases": {
+    "data/office_gpt_test/office.sqlite3": {
+      "runs": 52,
+      "events": 21833
+    },
+    "data/model_comparison/batch_01/office/office.sqlite3": {
+      "runs": 4,
+      "events": 359
+    }
+  },
+  "files": [
+    {
+      "path": "data/office_gpt_test/1b167c641879418083595112d682254d/draft.md",
+      "bytes": 859,
+      "sha256": "1b04ddbd4fda7fd0c72f85c49850ca0e901f0b1994154088976748cfb672d689"
+    },
+    {
+      "path": "data/office_gpt_test/1b167c641879418083595112d682254d/draft_r1.md",
+      "bytes": 859,
+      "sha256": "1b04ddbd4fda7fd0c72f85c49850ca0e901f0b1994154088976748cfb672d689"
+    },
+    {
+      "path": "data/office_gpt_test/1b167c641879418083595112d682254d/report.md",
+      "bytes": 859,
+      "sha256": "1b04ddbd4fda7fd0c72f85c49850ca0e901f0b1994154088976748cfb672d689"
+    },
+    {
+      "path": "data/office_gpt_test/5b5981f8c7574fea91c57db73042626a/draft.md",
+      "bytes": 1837,
+      "sha256": "9b741676409b4ef2a4d936f943538f10d5f8893ef09320b0a7fae2eb96da8048"
+    },
+    {
+      "path": "data/office_gpt_test/5b5981f8c7574fea91c57db73042626a/draft_r1.md",
+      "bytes": 1837,
+      "sha256": "9b741676409b4ef2a4d936f943538f10d5f8893ef09320b0a7fae2eb96da8048"
+    },
+    {
+      "path": "data/office_gpt_test/7e25109c6f534c578f36a1867921d567/draft.md",
+      "bytes": 95886,
+      "sha256": "a927289a1c9470b2245ebaaa32cf6be2938cf3d550e2e153f2dfc30d116146f4"
+    },
+    {
+      "path": "data/office_gpt_test/7e25109c6f534c578f36a1867921d567/draft_r1.md",
+      "bytes": 95886,
+      "sha256": "a927289a1c9470b2245ebaaa32cf6be2938cf3d550e2e153f2dfc30d116146f4"
+    },
+    {
+      "path": "data/office_gpt_test/8eeb214ee076454697c887a613966804/draft.md",
+      "bytes": 71576,
+      "sha256": "edc40ebcb1cf68144c9ca92e0d106eaa3f6c6f9e2ebced186a15d2b1d917f008"
+    },
+    {
+      "path": "data/office_gpt_test/8eeb214ee076454697c887a613966804/draft_r1.md",
+      "bytes": 71576,
+      "sha256": "edc40ebcb1cf68144c9ca92e0d106eaa3f6c6f9e2ebced186a15d2b1d917f008"
+    },
+    {
+      "path": "data/office_gpt_test/office.sqlite3",
+      "bytes": 56950784,
+      "sha256": "87833be0d37f42faf989bb77c8a7e998fd08d3d0d1abe3203727b5f1d2c54434"
+    },
+    {
+      "path": "data/model_comparison/batch_01/comparison.json",
+      "bytes": 6238,
+      "sha256": "5089bf98ae959cc5cd16e9e9e2ed7ae5e209e82213fde41b9a8a8f7ac794a983"
+    },
+    {
+      "path": "data/model_comparison/batch_01/comparison.md",
+      "bytes": 1100,
+      "sha256": "d2a25a2cffde31b98b68c5aa8ca0cad1c3c0e273f179918039ea17169b513fd8"
+    },
+    {
+      "path": "data/model_comparison/batch_01/manifest.json",
+      "bytes": 2327,
+      "sha256": "f781d9d6cb8c4abb80fb0706b5f5fede745a39a5f74c071a2b0408400a14ca58"
+    },
+    {
+      "path": "data/model_comparison/batch_01/office/office.sqlite3",
+      "bytes": 1032192,
+      "sha256": "e3fd7203ec51d0b23b840e6e961f53baf2dfdc4783bf4f485ab114d50451ffaa"
+    },
+    {
+      "path": "data/model_comparison/batch_01/snapshot.json",
+      "bytes": 128413,
+      "sha256": "b488aac9dcae1979165adf5a70ba05014ed0a02deac45402e00cb81057441e98"
+    },
+    {
+      "path": "data/model_comparison/batch_01/summary.csv",
+      "bytes": 540,
+      "sha256": "cfc7aee44efd4bc8d215151d10df5a29c00e05383f2b92aa454555da193a0935"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/08bad3b860c64fffbc4c60633fa1540f/events.json",
+      "bytes": 226321,
+      "sha256": "dc060f3427ac076513d0380411be267bc8fab89bf7e59d999720fdc922719d38"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/08bad3b860c64fffbc4c60633fa1540f/state.json",
+      "bytes": 243907,
+      "sha256": "2658b88701a43b06ea636cbc26e1296d7c9f5b4bc8fd18602061450bd1837fcf"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/16228cd8c024496497c16888fc580989/events.json",
+      "bytes": 176749,
+      "sha256": "3444ea2cf200129c9a1724c0ef314e3c2a358186835aa925aeaabdbda92a2613"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/16228cd8c024496497c16888fc580989/state.json",
+      "bytes": 182379,
+      "sha256": "0b1e8a9aa909021259804e37471ed47a0f506af0b5990b7e7903b1075f3876da"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/460d0a6d8b3f400eb66cd430704eb89e/events.json",
+      "bytes": 62284,
+      "sha256": "7e400e52e2ae6cb114adc590a188cf775c21f08d15cdb99248778650d50202f6"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/460d0a6d8b3f400eb66cd430704eb89e/state.json",
+      "bytes": 55304,
+      "sha256": "e25916991412cb4289164f5b6301d9f74e3682b49c28251446a02be85045b5dd"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/89aed759100c4a5b8556583aba633ec7/events.json",
+      "bytes": 32965,
+      "sha256": "e65de5e4d67ae94a75d998657c775174de1045145072f5740712bad90a0eb5bb"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials/89aed759100c4a5b8556583aba633ec7/state.json",
+      "bytes": 27103,
+      "sha256": "656eeb6188fc78493bead8969995945a486789cf1f9584e45d767c89fb152e3f"
+    },
+    {
+      "path": "data/model_comparison/batch_01/trials.csv",
+      "bytes": 908,
+      "sha256": "fb73cdf3a9d58ed6f0f7ea55d5a26df2349b153fed8116c80c8a4c9eaefa9748"
+    },
+    {
+      "path": "data/model_comparison/seojin_snapshot.json",
+      "bytes": 128413,
+      "sha256": "b488aac9dcae1979165adf5a70ba05014ed0a02deac45402e00cb81057441e98"
+    }
+  ],
+  "exclusions": [
+    "office_test_tmp",
+    "UI·모의 실행 시험 폴더",
+    "credentials",
+    "sqlite-wal",
+    "sqlite-shm"
+  ],
+  "note": "여러 코드 버전의 과거 실행과 캡처 시점의 진행 중 실행을 포함할 수 있습니다.",
+  "hash_basis": "Git blob bytes; text files use Git-normalized LF, SQLite files keep binary snapshot bytes"
+}

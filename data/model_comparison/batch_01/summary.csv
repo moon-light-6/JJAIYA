@@ -1,0 +1,5 @@
+﻿model,runs,reports_ready,output_error_count_mean,parse_errors_mean,reference_errors_mean,request_errors_mean,agent_task_failures_mean,guard_failures_mean,calls_mean,total_tokens_mean,execution_seconds_mean,statuses
+gemini,1,0,1.0,1.0,0.0,0.0,0.0,0.0,9.0,18855.0,17.985,{'awaiting_plan_approval': 1}
+deepseek,1,0,0.0,0.0,0.0,0.0,0.0,2.0,24.0,239687.0,214.984,{'guard_failed': 1}
+claude,1,0,0.0,0.0,0.0,0.0,0.0,2.0,24.0,238666.0,133.656,{'guard_failed': 1}
+gpt,1,0,1.0,1.0,0.0,0.0,0.0,0.0,13.0,43242.0,37.234,{'awaiting_plan_approval': 1}
