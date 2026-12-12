@@ -111,7 +111,8 @@ function showStatus(run) {
 function guardArtifactText(stage, artifact) {
   // 각 검사 때 저장한 산출물을 자연어로 펼쳐 수정 전후 내용을 비교한다.
   return Object.entries(artifact || {}).map(([key, value]) => {
-    if (stage === 'report') return value;
+    // 수정 후 재검증도 보고서 단계라 기업별 보고서 문자열을 그대로 보여준다.
+    if (stage === 'report' || stage === 'report_revision') return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     if (stage === 'plan') return (value.company || '조사 대상') + ' · ' + (value.years || []).join(', ') + '년 · ' + scopeName(value.scope) +
       '\n기업 고유번호: ' + (value.corp_code || '미기재') + '\n조사 목적: ' + value.objective + '\n' +
       (value.subtopics || []).map(t => (t.title || t.id) + '\n' + (t.questions || []).join('\n')).join('\n\n');
@@ -120,12 +121,48 @@ function guardArtifactText(stage, artifact) {
   }).join('\n\n');
 }
 
+function showRevisionGuard(card, g) {
+  // 검증 지적 반영 후 전체 재검증: 최초 결과·수정 여부·수정 전후 오류 비교·최종 판정을 한 카드에 보여준다.
+  paragraph(card, '④ 수정 후 보고서 재검증 · 수정 ' + g.revision + '차 · ' + (g.skipped ? '재검증 생략' : (g.passed ? '통과' : '차단')), 'h3');
+  paragraph(card, '최초 보고서 검증 결과: ' + (g.baseline_passed ? '통과' : '보완 필요') +
+    ' · 최초 산출물 해시 ' + String(g.baseline_artifact_sha256 || '').slice(0,16));
+  if (g.skipped) {
+    paragraph(card, '수정 완료: 바뀐 내용 없음');
+    paragraph(card, g.reason || '보고서가 바뀌지 않아 전체 재검증을 생략했습니다.');
+    return;
+  }
+  const counts = g.comparison?.counts || {};
+  paragraph(card, '수정 완료: 보고서가 변경되어 최초 보고서 검증과 같은 Python 수치·출처 검사를 다시 실행했습니다.');
+  paragraph(card, '수정 후 재검증 결과: Python ' + (g.python.passed ? '통과' : '실패') + ' · ' +
+    ((g.mode === 'mock') ? '모의 의미 검토 ' : 'LLM 검토 ') + (g.llm.executed ? (g.llm.passed ? '통과' : '실패') : '실행하지 않음'));
+  paragraph(card, '해결된 오류 ' + number(counts.resolved) + '건 · 미해결 오류 ' + number(counts.remaining) + '건' +
+    (counts.remaining_blocking ? ' (차단 ' + number(counts.remaining_blocking) + ')' : '') +
+    ' · 신규 오류 ' + number(counts.new) + '건' + (counts.new_blocking ? ' (차단 ' + number(counts.new_blocking) + ')' : ''));
+  if (counts.ambiguous) paragraph(card, '같은 오류인지 확실하지 않은 ' + number(counts.ambiguous) + '건은 해결로 보지 않고 미해결로 분류했습니다.');
+  paragraph(card, '최종 통과 여부: ' + (g.passed ? '통과 · 사람 최종 승인 단계로 진행' : 'Python 차단 오류가 남아 최종 승인 요청을 중단'));
+  const labels = {resolved:'해결', remaining:'미해결', new:'신규'};
+  for (const kind of ['remaining','new','resolved'])
+    for (const issue of g.comparison?.[kind] || [])
+      paragraph(card, '• [' + labels[kind] + (issue.blocking ? ' · 차단' : '') + ' · ' + (issue.origin === 'python' ? 'Python' : 'AI 경고') + '] ' + issue.detail);
+  paragraph(card, '수정 후 산출물 해시: ' + String(g.artifact_sha256 || '').slice(0,16));
+  const details = document.createElement('details');
+  paragraph(details, '수정 후 보고서 산출물 보기', 'summary');
+  paragraph(details, guardArtifactText(g.stage, g.artifact) || '저장된 산출물이 없습니다.', 'pre');
+  card.append(details);
+}
+
 function showGuard(run) {
   const stages = {plan:'① 계획·업무 명령',collection:'② 수집 결과·보고',report:'③ 최종 보고서'};
   const box = $('guard');
   box.replaceChildren();
   for (const g of run.guard_history || []) {
     const card = document.createElement('article');
+    if (g.stage === 'report_revision') {
+      card.className = 'card';
+      showRevisionGuard(card, g);
+      box.append(card);
+      continue;
+    }
     card.className = 'card';
     paragraph(card, stages[g.stage] + ' · 수정 ' + g.revision + '차 · 검증 ' + g.attempt + '회 · ' + (g.passed ? '통과' : '보완 필요'), 'h3');
     paragraph(card, (g.stage === 'plan' ? 'Python 계획 형식·대상 검사: ' : 'Python 기반 수치·출처 검사: ') + (g.python.passed ? '통과' : '실패'));
@@ -152,9 +189,13 @@ function eventText(e, run) {
   const departmentNames = {planning:'계획 부서',research:'조사 부서',verification:'검증 부서',writing:'작성 부서'};
   const actor = e.agent_id || e.actor || departmentNames[e.department] || '';
   switch (e.kind) {
-    case 'guard_checked': return 'Agent Guard ' + ({plan:'계획',collection:'수집',report:'보고서'}[e.stage] || '') + ' 검증 ' + e.attempt + '회: ' + (e.passed ? '통과' : '보완 필요');
+    case 'guard_checked': return 'Agent Guard ' + ({plan:'계획',collection:'수집',report:'보고서',report_revision:'수정 후 보고서'}[e.stage] || '') + ' 검증 ' + e.attempt + '회: ' +
+      (e.passed ? '통과' : (e.stage === 'report_revision' ? '차단 오류 남음' : '보완 필요'));
     case 'guard_rollback': return 'Agent Guard가 직전 업무로 한 번 복귀시켰습니다. ' + e.feedback;
-    case 'guard_exhausted': return 'Agent Guard 재검증에 실패하여 다음 단계 진행을 중단했습니다.';
+    case 'guard_exhausted': return e.stage === 'report_revision' ? '수정 후 재검증에서 차단 오류가 남아 최종 승인 요청을 중단했습니다.' : 'Agent Guard 재검증에 실패하여 다음 단계 진행을 중단했습니다.';
+    case 'guard_revision_skipped': return '수정 후 보고서가 바뀌지 않아 전체 재검증을 생략했습니다.';
+    case 'guard_revision_compared': return '수정 전후 오류 비교 · 해결 ' + number(e.counts?.resolved) + '건 · 미해결 ' + number(e.counts?.remaining) +
+      '건 · 신규 ' + number(e.counts?.new) + '건 · ' + (e.passed ? '통과' : '차단');
     case 'request_received': return modeName(e.mode) + ' 요청을 접수했습니다.';
     case 'meeting': return '회의 안건: ' + (e.detail || '부서 산출물을 공유합니다.');
     case 'meeting_started': return (phaseNames[e.phase] || '조직 회의') + '를 시작했습니다.';

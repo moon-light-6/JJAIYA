@@ -74,6 +74,18 @@ def assemble(run: OfficeRun) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def output_failure(exc) -> Verification:
+    """형식·권한 오류는 보완 대상인 차단 오류로 바꾼다. 네트워크·DB 장애는 일반 실패로 구분한다."""
+    from ai_world.aiworld24.organization_engine import OrganizationPermissionError
+    if isinstance(exc, OrganizationPermissionError):
+        from .agents import AgentReferenceError
+        return Verification(issues=[Issue(
+            code='invalid_evidence_reference' if isinstance(exc, AgentReferenceError) else 'invalid_permission',
+            severity='blocking', detail=str(exc))])
+    return Verification(issues=[Issue(code='invalid_stage_output', severity='blocking',
+                                      detail='업무 산출물의 형식·권한·출처 식별자 검증에 실패했습니다.')])
+
+
 class OfficeService:
     """승인과 실행을 분리하고 모든 부서가 같은 저장된 상태를 사용하게 한다."""
     def __init__(self, store: RunStore, backend_factory: Callable = make_backend, *, allow_live: bool = False):
@@ -263,15 +275,8 @@ class OfficeService:
                 await operation()
                 result = await self.action(run, 'verification', f'Agent Guard: {stage}',
                                            lambda: inspect(backend, run, stage))
-            except OrganizationPermissionError as exc:
-                from .agents import AgentReferenceError
-                result = Verification(issues=[Issue(
-                    code='invalid_evidence_reference' if isinstance(exc, AgentReferenceError) else 'invalid_permission',
-                    severity='blocking', detail=str(exc))])
-            except ValidationError:
-                # 형식·권한 오류는 보완 대상이며 네트워크·DB 장애는 일반 실패로 구분한다.
-                result = Verification(issues=[Issue(code='invalid_stage_output', severity='blocking',
-                                      detail='업무 산출물의 형식·권한·출처 식별자 검증에 실패했습니다.')])
+            except (OrganizationPermissionError, ValidationError) as exc:
+                result = output_failure(exc)
             run.verification = result
             errors = record(run, stage, result, lambda kind, **data: self.emit(run, kind, **data))
             run.verification_history.append({'stage': stage,
@@ -287,6 +292,61 @@ class OfficeService:
             run.feedback.append(feedback)
             self.emit(run, 'guard_rollback', stage=stage, attempt=1, feedback=feedback)
             self.store.save(run)
+
+    async def recheck(self, run, backend, final, baseline, before):
+        """F가 고친 보고서 전체를 최초 보고서 검증과 같은 경로로 다시 검사하고 수정 전후 오류를 비교한다.
+
+        보고서가 실제로 바뀌지 않았으면 재검증을 생략하고 그 사실을 기록한다.
+        Python이 판정한 차단 오류가 남거나 새로 생기면 최종 승인 요청 전에 중단한다.
+        두 번째 자동 수정은 하지 않는다.
+        """
+        from .guard import inspect, record
+        from .revision_check import compare, revision_digest
+        from pydantic import ValidationError
+        from ai_world.aiworld24.organization_engine import OrganizationPermissionError
+        stage = 'report_revision'
+        after = revision_digest(run)
+        if after == before:
+            # 최초 검증 기록은 그대로 두고, 생략 사실만 별도 기록으로 남긴다.
+            entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round, 'attempt': 0,
+                     'checked_at': now(), 'mode': run.request.mode, 'skipped': True, 'changed': False,
+                     'reason': '작성 담당의 수정 후에도 보고서 초안과 문장별 근거 확인 결과가 바뀌지 않아 전체 재검증을 생략했습니다.',
+                     'python': {'passed': None, 'issues': []},
+                     'llm': {'enabled': run.request.agent_guard_enabled, 'executed': False, 'passed': None,
+                             'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': None},
+                     'passed': baseline['passed'], 'baseline_passed': baseline['passed'],
+                     'baseline_checked_at': baseline['checked_at'],
+                     'baseline_artifact_sha256': baseline['artifact_sha256'],
+                     'artifact_sha256': baseline['artifact_sha256']}
+            run.guard_history.append(entry)
+            self.emit(run, 'guard_revision_skipped', stage=stage, reason=entry['reason'],
+                      artifact_sha256=entry['artifact_sha256'])
+            self.store.save(run)
+            return final
+        try:
+            result = await self.action(run, 'verification', f'Agent Guard: {stage}',
+                                       lambda: inspect(backend, run, stage))
+        except (OrganizationPermissionError, ValidationError) as exc:
+            result = output_failure(exc)
+        run.verification = result
+        errors = record(run, stage, result, lambda kind, **data: self.emit(run, kind, **data))
+        entry = run.guard_history[-1]
+        comparison = compare(baseline, entry, stage)
+        entry.update(changed=True, comparison=comparison, baseline_passed=baseline['passed'],
+                     baseline_checked_at=baseline['checked_at'],
+                     baseline_artifact_sha256=baseline['artifact_sha256'])
+        run.verification_history.append({'stage': stage, 'round': run.research_round, **result.model_dump(mode='json'),
+            'checked_at': entry['checked_at'], 'passed': entry['passed'],
+            'artifact_sha256': entry['artifact_sha256'], 'baseline_artifact_sha256': baseline['artifact_sha256'],
+            'comparison': comparison})
+        self.emit(run, 'guard_revision_compared', stage=stage, passed=entry['passed'], counts=comparison['counts'],
+                  artifact_sha256=entry['artifact_sha256'], baseline_artifact_sha256=baseline['artifact_sha256'])
+        self.store.save(run)
+        if errors:
+            # 고친 초안은 run.drafts와 이번 Guard 기록에 남기고, 사람 최종 승인 요청은 하지 않는다.
+            self.emit(run, 'guard_exhausted', stage=stage, attempt=1, counts=comparison['counts'])
+            raise GuardRejected(stage)
+        return result
 
     async def advance(self, run_id: str) -> OfficeRun:
         """사람이 승인한 범위에서 업무를 수행하고 각 Guard를 통과한 뒤에만 다음 단계로 이동한다."""
@@ -341,8 +401,12 @@ class OfficeService:
                     run.drafts = await self.action(run, 'writing', '검증된 자료로 보고서 작성·편집', lambda: backend.write(run))
                     run.status = 'verifying'
                 final = await self.guarded(run, backend, 'report', write)
+                from .revision_check import revision_digest
+                baseline, before = run.guard_history[-1], revision_digest(run)
                 # 검증 AI가 보고서에서 찾은 문제는 한 번 고친다. 코드의 근거 확인을 통과한 문장만 바뀐다.
                 await backend.revise(run, final)
+                # 고친 보고서는 같은 보고서 검증 경로로 다시 검사한다. 차단 오류가 남으면 승인 요청 전에 중단한다.
+                final = await self.recheck(run, backend, final, baseline, before)
                 # 해결되지 않은 회의 권고는 최종 결과에서 사라지지 않게 남긴다.
                 if not pending:
                     final.issues.extend(recommendations)

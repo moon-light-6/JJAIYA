@@ -18,6 +18,15 @@ class GuardRejected(RuntimeError):
     """한 번 보완 후에도 오류가 남으면 다음 단계 실행과 승인을 막는다."""
 
 
+# 수정 후 재검증(report_revision)도 최종 보고서를 대상으로 같은 검사 경로(final=True)를 사용한다.
+REPORT_STAGES = ('report', 'report_revision')
+
+
+def blocks(issue: Issue, stage: str) -> bool:
+    """수집 단계의 '추가 검색 가능'과 '진행 금지'를 분리한다. 실제 오류·필수 누락만 차단한다."""
+    return issue.severity == 'blocking' or (stage != 'collection' and issue.retryable)
+
+
 def plan_checks(run) -> Verification:
     """계획의 형식·기업·연도·기준·공시 범위와 실행할 질문을 검사한다."""
     result = Verification()
@@ -70,7 +79,7 @@ async def inspect(backend, run, stage: str) -> Verification:
             else:
                 result.details['guard_llm'] = review
     else:
-        result = await backend.verify(run, final=stage == 'report')
+        result = await backend.verify(run, final=stage in REPORT_STAGES)
         from .service import audit_links
         result.issues.extend(audit_links(run))
         if stage=='collection' and not any(f.get('evidence_ids') and f.get('summary','').strip()
@@ -78,7 +87,7 @@ async def inspect(backend, run, stage: str) -> Verification:
             result.issues.append(Issue(code='no_usable_result',detail='인용 가능한 조사 결과가 없어 빈 보고서를 생성하지 않습니다.',
                 category='missing_data',severity='blocking'))
         result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
-        if stage == 'report' and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
+        if stage in REPORT_STAGES and any(not run.drafts.get(t.key, '').strip() for t in run.request.targets):
             result.issues.append(Issue(code='missing_draft', severity='blocking', detail='대상 기업의 보고서가 누락되었습니다.'))
     return result
 
@@ -93,10 +102,7 @@ def record(run, stage, result, emit) -> list[Issue]:
                   for i in (llm or {}).get('issues', [])]
     if llm is not None:
         llm = {**llm, 'issues': [i.model_dump(mode='json') for i in llm_issues]}
-    def blocks(issue):
-        # 수집 단계의 '추가 검색 가능'과 '진행 금지'를 분리한다. 실제 오류·필수 누락만 차단한다.
-        return issue.severity=='blocking' or (stage!='collection' and issue.retryable)
-    errors = [i for i in python_issues if blocks(i)] + [i for i in llm_issues if blocks(i)]
+    errors = [i for i in python_issues if blocks(i, stage)] + [i for i in llm_issues if blocks(i, stage)]
     # LLM 오류도 현재 검증 결과와 사람 화면에 남기며 Python 불일치를 제거하지 않는다.
     result.issues.extend(llm_issues)
     result.issues = list({i.model_dump_json(): i for i in result.issues}.values())
@@ -104,10 +110,10 @@ def record(run, stage, result, emit) -> list[Issue]:
     serialized = json.dumps(artifact, ensure_ascii=False, sort_keys=True, default=str)
     entry = {'stage': stage, 'revision': run.revision, 'round': run.research_round,
              'attempt': run.guard_retries.get(f'r{run.revision}:{stage}', 0) + 1,
-             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(blocks(i) for i in python_issues),
+             'checked_at': now(), 'mode': run.request.mode, 'python': {'passed': not any(blocks(i, stage) for i in python_issues),
                  'issues': [i.model_dump() for i in python_issues]},
              'llm': {'enabled': run.request.agent_guard_enabled, 'executed': llm is not None,
-                 'passed': not any(blocks(i) for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
+                 'passed': not any(blocks(i, stage) for i in llm_issues) if llm is not None else None, 'reviewer': 'E', 'origin': 'mock' if run.request.mode == 'mock' else 'llm', 'review': llm},
              'passed': not errors, 'artifact_sha256': sha256(serialized.encode()).hexdigest(), 'artifact': artifact}
     run.guard_history.append(entry)
     emit('guard_checked', stage=stage, attempt=entry['attempt'], passed=entry['passed'],
