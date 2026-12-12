@@ -7,6 +7,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from .models import OfficeRun, now
 
 
@@ -55,15 +57,29 @@ class RunStore:
             row = conn.execute("SELECT state FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:
             raise KeyError("실행을 찾을 수 없습니다.")
-        return OfficeRun.model_validate_json(row[0])
+        try:
+            return OfficeRun.model_validate_json(row[0])
+        except ValidationError as exc:
+            # 모르는 필드를 버리고 열면 다음 저장 때 원본 기록이 손실되므로 열지 않는다.
+            raise Conflict("다른 버전의 코드에서 저장된 실행이라 현재 버전에서 열 수 없습니다.") from exc
 
     def list_runs(self) -> list[dict]:
         """로컬 관찰 화면에서 최근 실행을 다시 열 수 있게 목록을 제공한다."""
         with self.connect() as conn:
             rows = conn.execute("SELECT state FROM runs ORDER BY rowid DESC LIMIT 100").fetchall()
-        return [{"run_id": r.run_id, "status": r.status, "mode": r.request.mode,
-                 "request": r.request.request, "updated_at": r.updated_at}
-                for r in (OfficeRun.model_validate_json(row[0]) for row in rows)]
+        summaries = []
+        for (raw,) in rows:
+            # 다른 버전이 저장한 기록 하나 때문에 전체 목록 조회가 실패하지 않게 한다.
+            try:
+                OfficeRun.model_validate_json(raw)
+                compatible = True
+            except ValidationError:
+                compatible = False
+            state = json.loads(raw)
+            summaries.append({"run_id": state["run_id"], "status": state["status"],
+                              "mode": state["request"]["mode"], "request": state["request"]["request"],
+                              "updated_at": state["updated_at"], "compatible": compatible})
+        return summaries
 
     @contextmanager
     def operation(self, run_id: str):

@@ -273,3 +273,23 @@ def test_observation_api_approval_and_report_boundaries(service):
     assert client.get(root + '/report?final=true').status_code == 200
     assert len(client.get(root + '/events').json()) > 10
     assert client.get('/api/office/runs/missing').status_code == 404
+
+
+def test_incompatible_run_does_not_break_list(service):
+    """다른 버전이 저장한 기록이 있어도 목록은 열리고 원본은 바뀌지 않는다."""
+    from fastapi.testclient import TestClient
+    good = run(service.create(request()))
+    other = run(service.create(request()))
+    raw = json.loads(other.model_dump_json())
+    raw.update(status='interrupted', current_stage='writing')
+    saved = json.dumps(raw, ensure_ascii=False)
+    with service.store.connect() as conn:
+        conn.execute('UPDATE runs SET state=? WHERE id=?', (saved, other.run_id))
+    client = TestClient(create_app(service=service))
+    rows = client.get('/api/office/runs')
+    assert rows.status_code == 200
+    assert {r['run_id']: r['compatible'] for r in rows.json()} == {good.run_id: True, other.run_id: False}
+    assert client.get('/api/office/runs/' + good.run_id).status_code == 200
+    assert client.get('/api/office/runs/' + other.run_id).status_code == 409
+    with service.store.connect() as conn:
+        assert conn.execute('SELECT state FROM runs WHERE id=?', (other.run_id,)).fetchone()[0] == saved

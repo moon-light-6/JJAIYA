@@ -195,8 +195,23 @@ async function api(path, body) {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
   };
   const response = await fetch('/api/office' + path, options);
-  const value = await response.json();
-  if (!response.ok) throw Error(typeof value.detail === 'string' ? value.detail : JSON.stringify(value.detail));
+  const responseText = await response.text();
+  let value = null;
+  if (responseText) {
+    try {
+      value = JSON.parse(responseText);
+    } catch {
+      // 프록시·서버 오류는 JSON 대신 일반 텍스트나 HTML로 반환될 수 있다.
+      value = null;
+    }
+  }
+  if (!response.ok) {
+    const detail = typeof value?.detail === 'string'
+      ? value.detail
+      : responseText.trim() || response.statusText || '응답 내용이 없습니다.';
+    throw Error(`API ${response.status}: ${detail}`);
+  }
+  if (value === null) throw Error(`API ${response.status}: JSON이 아닌 응답을 받았습니다.`);
   return value;
 }
 
@@ -209,8 +224,12 @@ function disableActions() {
 
 async function list() {
   const rows = await api('/runs');
-  $('runs').replaceChildren(new Option('실행을 선택하세요', ''), ...rows.map(r =>
-    new Option((statusNames[r.status] || '저장된 실행') + ' · ' + r.request + ' · ' + r.run_id.slice(0, 8), r.run_id)));
+  $('runs').replaceChildren(new Option('실행을 선택하세요', ''), ...rows.map(r => {
+    const option = new Option((r.compatible === false ? '[다른 버전 기록 · 열 수 없음] ' : '') +
+      (statusNames[r.status] || '저장된 실행') + ' · ' + r.request + ' · ' + r.run_id.slice(0, 8), r.run_id);
+    option.disabled = r.compatible === false;
+    return option;
+  }));
   $('runs').value = active;
 }
 
