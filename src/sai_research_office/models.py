@@ -138,6 +138,7 @@ class Issue(Contract):
     numeric_check: NumericCheck | None = None
     subject: str = ''
     location: str = ''
+    artifact: str = Field(default='', description='이전 실행 기록에서 검증 대상 산출물을 나타낸다.')
     found_in: Literal['artifact', 'agent_statement'] = Field(default='artifact',
         description='구성원 발언에만 있으면 agent_statement, 조사 결과·장부·초안에 있으면 artifact')
 

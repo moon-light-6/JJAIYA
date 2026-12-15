@@ -155,6 +155,23 @@ def test_older_rows_without_resume_fields_use_safe_defaults(tmp_path):
     assert run.request.mock_fault_test is False
 
 
+def test_stored_verification_issue_artifact_survives_startup_and_save(tmp_path):
+    payload = OfficeRun(request=OfficeRequest.model_validate(request_payload()),
+                        run_id='older-issue', status='completed').model_dump(mode='json')
+    payload['verification'] = {'issues': [{'code': 'old', 'detail': '이전 검증 기록',
+                                             'artifact': 'findings'}], 'details': {}}
+    root = tmp_path / 'office'
+    store = insert_stored_state(root, payload)
+    client = TestClient(create_app(root=root))
+    response = client.get('/api/office/runs/older-issue')
+    assert response.status_code == 200
+    assert response.json()['verification']['issues'][0]['artifact'] == 'findings'
+    store.save(store.get('older-issue'))
+    with sqlite3.connect(store.path) as connection:
+        saved = json.loads(connection.execute('SELECT state FROM runs WHERE id=?', ('older-issue',)).fetchone()[0])
+    assert saved['verification']['issues'][0]['artifact'] == 'findings'
+
+
 def test_new_rows_are_listed_and_loaded_through_the_api(tmp_path):
     store_root = tmp_path / "office"
     store = RunStore(store_root)

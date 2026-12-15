@@ -706,6 +706,8 @@ $('new-chat').addEventListener('click', () => {
   startNewChat();
 });
 
+$('home-logo').addEventListener('click', startNewChat);
+
 document.querySelectorAll('.quick-card').forEach(card => {
   card.addEventListener('click', () => {
     const preset = quickRequestPresets[card.dataset.requestId] || null;
@@ -1868,6 +1870,8 @@ function renderActivity(run) {
     marker.addEventListener('click', () => setReplayEvent(index));
     timeline.append(marker);
   });
+  // 라이브에서는 가장 최근 이벤트가 보이도록 기록의 끝을 표시한다.
+  if (!replayMode) timeline.scrollLeft = timeline.scrollWidth;
 
   const currentEventTitle = $('current-event-title');
   const currentEventBody = $('current-event-body');
